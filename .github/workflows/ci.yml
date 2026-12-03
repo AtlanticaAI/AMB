@@ -1,0 +1,27 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.10", "3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Run unit tests
+        run: python -m unittest discover -s tests -v
+      - name: Validate public AMB v0.1 dataset
+        run: python -m atlantica_amb validate data/amb-v0.1-public.jsonl
+      - name: Mock pipeline smoke test
+        run: |
+          python -m atlantica_amb run data/amb-v0.1-public.jsonl --provider mock --out /tmp/amb-mock
+          python -m atlantica_amb compare /tmp/amb-mock --by task

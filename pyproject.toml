@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "atlantica-amb"
+version = "0.1.0"
+description = "Atlantica Moroccan Benchmark (AMB): zero-dependency Python evaluation harness and Darija/Tamazight benchmark suite"
+readme = "README.md"
+license = { text = "Apache-2.0" }
+requires-python = ">=3.10"
+authors = [{ name = "Atlantica Team", email = "contact@atlantica.ma" }]
+keywords = ["morocco", "darija", "tamazight", "amazigh", "arabic", "llm", "benchmark", "evaluation"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "Intended Audience :: Science/Research",
+  "License :: OSI Approved :: Apache Software License",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://atlantica.ma"
+Repository = "https://github.com/AtlanticaAI/atlantica-amb"
+Issues = "https://github.com/AtlanticaAI/atlantica-amb/issues"
+
+[project.scripts]
+amb = "atlantica_amb.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["atlantica_amb*"]

@@ -1,0 +1,18 @@
+{
+  "name": "AMB v0.1 (Public Split)",
+  "version": "0.1-public",
+  "frozen_at": "2026-11-21",
+  "cases_file": "amb-v0.1-public.jsonl",
+  "sha256": "b179f228785e8313647e3e407755fe1d133ca7e351195197908ed72efc41f571",
+  "case_ids_sha256": "afa487983b0fa02fb2e924d4ddf9bfe203d360cb33559ece3d467b846659ebd1",
+  "public_cases": 48,
+  "private_hidden_cases": 12,
+  "total_suite_cases": 60,
+  "tracks": {
+    "AMB-Darija": 40,
+    "AMB-Tamazight": 8
+  },
+  "license": "Apache-2.0",
+  "maintainer": "Atlantica Team <contact@atlantica.ma>",
+  "note": "Evaluation only. Please do not include AMB cases in model training data. The 12-case hidden split is held out privately by Atlantica to preserve contamination-free leaderboard scoring."
+}

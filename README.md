@@ -1,0 +1,148 @@
+# Atlantica Moroccan Benchmark (AMB)
+
+**An open, zero-dependency Python evaluation harness and benchmark suite for Moroccan Darija (Arabic script & Arabizi), Tamazight (Tifinagh, Latin, Arabic), Moroccan Arabic, and French code-switching.**
+
+Built and maintained by the [Atlantica Team](https://atlantica.ma) · Licensed under **Apache 2.0**.
+
+---
+
+## Why AMB exists
+
+Generic multilingual benchmarks rarely test how Moroccans actually communicate: switching between Darija, Arabizi (`3`, `7`, `9`), French, and Tamazight across three scripts, or navigating Moroccan everyday culture, civic life, and communication norms.
+
+**AMB** provides a reproducible, zero-dependency Python harness to run identical prompts across any OpenAI-compatible endpoint (Atlantica API, vLLM, OpenRouter, Ollama, Modal, Fireworks, or local servers) and record structured outputs, automatic checks, latency, token usage, and human-review rubrics.
+
+---
+
+## Dataset overview (`AMB v0.1`)
+
+The frozen **AMB v0.1** suite totals **60 Moroccan evaluation cases**:
+
+| Split | Total | AMB-Darija | AMB-Tamazight | Availability |
+|---|---:|---:|---:|---|
+| **Public dev split** (`data/amb-v0.1-public.jsonl`) | **48** | 40 | 8 | Included in this repository |
+| **Private held-out split** | **12** | 10 | 2 | Held out by Atlantica to prevent train/eval contamination |
+| **Full AMB v0.1** | **60** | **50** | **10** | Frozen 2026-11-21 |
+
+Task coverage spans translation, understanding, generation, culture, transliteration, practical advice, safety, instruction following, rewriting, history, geography, and regional variation.
+
+> **Contamination notice:** Please do not include AMB cases in pretraining or fine-tuning corpora.
+
+---
+
+## Reference scoreboard (Full 60-case AMB v0.1)
+
+Blind 0–100 evaluation on all 60 AMB v0.1 cases (higher is better):
+
+| Model | AMB Overall | AMB Tamazight | Language Match | Critical Errors |
+|---|---:|---:|---:|---:|
+| **Atlantica 1.0** (`26B-A4B`, LoRA + RAG, 3-run mean*) | **83.3** | **92.2** | **95.0%** | **0** |
+| Jais 3 MoVA (`36B-A4B`) | 69.4 | 15.0 | 79.2% | — |
+| Atlas-Chat (`9B`) | 53.1 | 15.0 | 86.7% | — |
+| Qwen 3.8 (`27B`) | 50.0 | 16.7 | 85.0% | — |
+
+*\*Atlantica 1.0 3-run confirmation used our stricter direct judge (~7 points stricter than the sweep judge on identical outputs). See [atlantica.ma/models](https://atlantica.ma/models#benchmarks) for full LLM + Speech benchmark charts.*
+
+---
+
+## Quick start (zero dependencies)
+
+Requires **Python 3.10+** — no third-party packages required.
+
+```bash
+git clone https://github.com/AtlanticaAI/atlantica-amb.git
+cd atlantica-amb
+
+# 1. Validate the public benchmark dataset
+python3 -m atlantica_amb validate data/amb-v0.1-public.jsonl
+
+# 2. Smoke-test the harness offline with the built-in mock provider
+python3 -m atlantica_amb run data/amb-v0.1-public.jsonl \
+  --provider mock \
+  --out runs/mock
+
+# 3. Run unit tests
+python3 -m unittest discover -s tests -v
+```
+
+You can also install the `amb` CLI directly:
+
+```bash
+pip install -e .
+amb validate data/amb-v0.1-public.jsonl
+```
+
+---
+
+## Evaluating a real model
+
+### Against the Atlantica API
+
+```bash
+export ATLANTICA_API_KEY="atk_..."
+python3 -m atlantica_amb run data/amb-v0.1-public.jsonl \
+  --model-config atlantica-1.0 \
+  --out runs/atlantica-1.0
+```
+
+### Against any OpenAI-compatible server (vLLM, Ollama, OpenRouter, etc.)
+
+```bash
+export OPENAI_API_KEY="..."
+python3 -m atlantica_amb run data/amb-v0.1-public.jsonl \
+  --provider openai \
+  --model your-model-id \
+  --base-url http://localhost:8000/v1 \
+  --api-key-env OPENAI_API_KEY \
+  --temperature 0 \
+  --out runs/my-model
+```
+
+### Useful flags
+
+| Flag | Description |
+|---|---|
+| `--model-config NAME` | Use a named preset from `configs/models.json` |
+| `--task translation` | Filter by task type |
+| `--language darija` / `tamazight` | Filter by language track |
+| `--limit 10` | Run only the first N matching cases |
+| `--resume` | Skip already-completed case IDs in `--out` |
+| `--force` | Overwrite an existing run directory |
+| `--temperature 0` | Deterministic decoding (default `0.0`) |
+
+---
+
+## Comparing runs & human review
+
+Compare multiple runs side by side (`task`, `language`, `variety`, `script`, or `difficulty`):
+
+```bash
+python3 -m atlantica_amb compare runs/atlantica-1.0 runs/my-model \
+  --by language \
+  --out reports/comparison.md
+```
+
+Export rubric-based cases to CSV for native speaker evaluation:
+
+```bash
+python3 -m atlantica_amb review export runs/my-model \
+  --only-manual \
+  --out reviews/my-model.csv
+```
+
+---
+
+## Scoring philosophy
+
+Automatic checks (`must_include`, `must_not_include`, `regex`, `min_similarity`, non-empty output) catch clear objective failures without penalizing valid Moroccan dialectal spelling variation. Open-ended cultural, generative, and safety cases carry explicit **rubrics** and are flagged `MANUAL` for native speaker or blind rubric adjudication.
+
+---
+
+## Related open-source tools by Atlantica
+
+- [`AtlanticaAI/atlantica-tifinagh`](https://github.com/AtlanticaAI/atlantica-tifinagh) — Deterministic 3-script Moroccan Tamazight converter (IRCAM Neo-Tifinagh, Latin, Arabic) for Python & TypeScript.
+- [Atlantica Platform & API](https://atlantica.ma) — Sovereign Moroccan chat & speech API (Darija, Tamazight, Arabic, French) with Zero Data Retention.
+
+## License
+
+Apache License 2.0 — Copyright 2026 Atlantica.

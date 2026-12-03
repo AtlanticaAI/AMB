@@ -1,0 +1,375 @@
+"""Run evaluation cases against a provider and save reproducible results."""
+
+from __future__ import annotations
+
+import json
+import time
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable
+
+from .dataset import dataset_sha256
+from .providers import Provider
+from .schema import EvalCase
+from .scoring import score_case
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+@dataclass
+class RunResult:
+    case_id: str
+    task: str
+    language: str
+    variety: str
+    region: str | None
+    tags: list[str]
+    difficulty: str
+    source_type: str
+    review_status: str
+    split: str
+    provider: str
+    model: str
+    output: str | None
+    latency_ms: float
+    error: str | None
+    score: dict[str, Any] | None
+    usage: dict[str, Any] | None
+    cost_usd: float | None
+    timestamp: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "case_id": self.case_id,
+            "task": self.task,
+            "language": self.language,
+            "variety": self.variety,
+            "region": self.region,
+            "tags": list(self.tags),
+            "difficulty": self.difficulty,
+            "source_type": self.source_type,
+            "review_status": self.review_status,
+            "split": self.split,
+            "provider": self.provider,
+            "model": self.model,
+            "output": self.output,
+            "latency_ms": round(self.latency_ms, 1),
+            "error": self.error,
+            "score": self.score,
+            "usage": self.usage,
+            "cost_usd": self.cost_usd,
+            "timestamp": self.timestamp,
+        }
+
+
+ProgressCallback = Callable[[int, int, dict[str, Any]], None]
+
+
+def _status(row: dict[str, Any]) -> str:
+    if row.get("error"):
+        return "error"
+    score = row.get("score") or {}
+    if score.get("passed") is True:
+        return "pass"
+    if score.get("passed") is False:
+        return "fail"
+    return "manual"
+
+
+def _empty_bucket() -> dict[str, int]:
+    return {"total": 0, "pass": 0, "fail": 0, "manual": 0, "error": 0}
+
+
+def _add_to_bucket(bucket: dict[str, int], status: str) -> None:
+    bucket["total"] += 1
+    bucket[status] += 1
+
+
+def _as_int(value: Any) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return 0
+
+
+def summarize(results: list[dict[str, Any]]) -> dict[str, Any]:
+    """Aggregate results into a small, readable summary."""
+    total = len(results)
+    counts = _empty_bucket()
+    by_task: dict[str, dict[str, int]] = {}
+    by_language: dict[str, dict[str, int]] = {}
+    by_variety: dict[str, dict[str, int]] = {}
+    by_script: dict[str, dict[str, int]] = {}
+    by_difficulty: dict[str, dict[str, int]] = {}
+    by_source_type: dict[str, dict[str, int]] = {}
+    by_review_status: dict[str, dict[str, int]] = {}
+    by_split: dict[str, dict[str, int]] = {}
+    passed_cases: list[str] = []
+    failed_cases: list[str] = []
+    manual_cases: list[str] = []
+    error_cases: list[dict[str, str]] = []
+    latencies: list[float] = []
+    costs: list[float] = []
+    prompt_tokens = 0
+    completion_tokens = 0
+    total_tokens = 0
+    token_cases = 0
+    cost_cases = 0
+
+    for row in results:
+        status = _status(row)
+        _add_to_bucket(counts, status)
+        for group, key in (
+            (by_task, str(row.get("task", "unknown"))),
+            (by_language, str(row.get("language", "unknown"))),
+            (by_variety, str(row.get("variety", "unknown"))),
+            (by_script, str(row.get("script", "unknown"))),
+            (by_difficulty, str(row.get("difficulty", "unknown"))),
+            (by_source_type, str(row.get("source_type", "unknown"))),
+            (by_review_status, str(row.get("review_status", "unknown"))),
+            (by_split, str(row.get("split", "unknown"))),
+        ):
+            group.setdefault(key, _empty_bucket())
+            _add_to_bucket(group[key], status)
+
+        case_id = str(row.get("case_id", "<unknown>"))
+        if status == "pass":
+            passed_cases.append(case_id)
+        elif status == "fail":
+            failed_cases.append(case_id)
+        elif status == "manual":
+            manual_cases.append(case_id)
+        else:
+            error_cases.append(
+                {"case_id": case_id, "error": str(row.get("error", "unknown error"))}
+            )
+
+        try:
+            latencies.append(float(row.get("latency_ms", 0.0)))
+        except (TypeError, ValueError):
+            pass
+
+        usage = row.get("usage")
+        if isinstance(usage, dict):
+            token_cases += 1
+            prompt_tokens += _as_int(usage.get("prompt_tokens"))
+            completion_tokens += _as_int(usage.get("completion_tokens"))
+            total_tokens += _as_int(usage.get("total_tokens"))
+
+        cost = row.get("cost_usd")
+        if isinstance(cost, (int, float)) and not isinstance(cost, bool):
+            cost_cases += 1
+            costs.append(float(cost))
+
+    scored = counts["pass"] + counts["fail"]
+    return {
+        "generated_at": _utc_now(),
+        "total": total,
+        **counts,
+        "pass_rate": round(counts["pass"] / scored, 4) if scored else None,
+        "average_latency_ms": round(sum(latencies) / len(latencies), 1)
+        if latencies
+        else None,
+        "total_cost_usd": round(sum(costs), 6) if costs else None,
+        "average_cost_usd": round(sum(costs) / len(costs), 8) if costs else None,
+        "costed_cases": cost_cases,
+        "prompt_tokens": prompt_tokens if token_cases else None,
+        "completion_tokens": completion_tokens if token_cases else None,
+        "total_tokens": total_tokens if token_cases else None,
+        "token_cases": token_cases,
+        "by_task": by_task,
+        "by_language": by_language,
+        "by_variety": by_variety,
+        "by_script": by_script,
+        "by_difficulty": by_difficulty,
+        "by_source_type": by_source_type,
+        "by_review_status": by_review_status,
+        "by_split": by_split,
+        "passed_cases": passed_cases,
+        "failed_cases": failed_cases,
+        "manual_cases": manual_cases,
+        "error_cases": error_cases,
+    }
+
+
+def run_cases(
+    cases: list[EvalCase],
+    provider: Provider,
+    out_dir: str | Path,
+    *,
+    dataset_path: str | Path | None = None,
+    resume: bool = False,
+    force: bool = False,
+    progress: ProgressCallback | None = None,
+    concurrency: int = 1,
+    provider_factory: "Callable[[], Provider] | None" = None,
+) -> dict[str, Any]:
+    """Run every case and write ``results.jsonl`` plus ``summary.json``.
+
+    With ``concurrency > 1``, cases run on a thread pool. Providers keep
+    per-request state (``last_usage``), so each worker thread builds its own
+    through ``provider_factory``. Rows are written as they finish; the summary
+    and the returned order follow the case order.
+
+    A provider error is recorded for that case and the run continues. This is
+    important for long benchmark runs: one rate-limit response should not throw
+    away the work already done.
+    """
+    if resume and force:
+        raise ValueError("resume and force cannot be used together")
+    if not cases:
+        raise ValueError("no cases to run")
+
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    results_path = out_dir / "results.jsonl"
+    manifest_path = out_dir / "manifest.json"
+
+    existing_rows: dict[str, dict[str, Any]] = {}
+    if results_path.exists():
+        if resume:
+            with results_path.open(encoding="utf-8") as handle:
+                for line_number, line in enumerate(handle, start=1):
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        row = json.loads(line)
+                    except json.JSONDecodeError as exc:
+                        raise ValueError(
+                            f"{results_path}:{line_number}: invalid JSON: {exc}"
+                        ) from exc
+                    if isinstance(row, dict) and isinstance(row.get("case_id"), str):
+                        existing_rows[row["case_id"]] = row
+        elif force:
+            results_path.unlink()
+        else:
+            raise FileExistsError(
+                f"{results_path} already exists; use resume=True or force=True"
+            )
+
+    if resume and manifest_path.exists():
+        old_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if (
+            old_manifest.get("provider") != provider.name
+            or old_manifest.get("model") != provider.model
+        ):
+            raise ValueError(
+                "cannot resume: the existing run used "
+                f"provider={old_manifest.get('provider')!r}, "
+                f"model={old_manifest.get('model')!r}"
+            )
+
+    dataset_hash = dataset_sha256(dataset_path) if dataset_path else None
+    created_at = _utc_now()
+    manifest: dict[str, Any] = {
+        "created_at": created_at,
+        "provider": provider.name,
+        "model": provider.model,
+        "dataset": str(dataset_path) if dataset_path else None,
+        "dataset_sha256": dataset_hash,
+        "case_count": len(cases),
+        "case_ids": [case.id for case in cases],
+    }
+    if resume and manifest_path.exists():
+        old_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest["created_at"] = old_manifest.get("created_at", created_at)
+        manifest["resumed_at"] = _utc_now()
+    manifest_path.write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+
+    def run_one(case: EvalCase, prov: Provider) -> dict[str, Any]:
+        started = time.perf_counter()
+        setattr(prov, "last_usage", None)
+        setattr(prov, "last_cost_usd", None)
+        try:
+            output: str | None = prov.complete(case)
+            error: str | None = None
+        except Exception as exc:  # keep the run alive after a provider failure
+            output = None
+            error = f"{type(exc).__name__}: {exc}"
+        latency_ms = (time.perf_counter() - started) * 1000
+        usage = getattr(prov, "last_usage", None)
+        cost_usd = getattr(prov, "last_cost_usd", None)
+        score = None if error else score_case(case, output or "").to_dict()
+        return RunResult(
+            case_id=case.id,
+            task=case.task.value,
+            language=case.language.value,
+            variety=case.variety.value,
+            region=case.region,
+            tags=list(case.tags),
+            difficulty=case.difficulty.value,
+            source_type=case.source_type.value,
+            review_status=case.review_status.value,
+            split=case.split.value,
+            provider=prov.name,
+            model=prov.model,
+            output=output,
+            latency_ms=latency_ms,
+            error=error,
+            score=score,
+            usage=usage,
+            cost_usd=cost_usd,
+            timestamp=_utc_now(),
+        ).to_dict()
+
+    by_id: dict[str, dict[str, Any]] = dict(existing_rows)
+    todo = [case for case in cases if case.id not in existing_rows]
+    mode = "a" if resume else "w"
+    done = len(cases) - len(todo)
+    with results_path.open(mode, encoding="utf-8") as handle:
+        if concurrency <= 1 or provider_factory is None:
+            for case in todo:
+                row = run_one(case, provider)
+                handle.write(json.dumps(row, ensure_ascii=False) + "\n")
+                handle.flush()
+                by_id[case.id] = row
+                done += 1
+                if progress is not None:
+                    progress(done, len(cases), row)
+        else:
+            import threading
+            from concurrent.futures import ThreadPoolExecutor, as_completed
+
+            local = threading.local()
+            lock = threading.Lock()
+
+            def worker(case: EvalCase) -> dict[str, Any]:
+                if not hasattr(local, "provider"):
+                    local.provider = provider_factory()
+                return run_one(case, local.provider)
+
+            with ThreadPoolExecutor(max_workers=concurrency) as pool:
+                futures = {pool.submit(worker, case): case for case in todo}
+                for future in as_completed(futures):
+                    row = future.result()
+                    with lock:
+                        handle.write(json.dumps(row, ensure_ascii=False) + "\n")
+                        handle.flush()
+                        by_id[futures[future].id] = row
+                        done += 1
+                        if progress is not None:
+                            progress(done, len(cases), row)
+    results: list[dict[str, Any]] = [by_id[case.id] for case in cases if case.id in by_id]
+
+    summary = summarize(results)
+    summary.update(
+        {
+            "provider": provider.name,
+            "model": provider.model,
+            "dataset": str(dataset_path) if dataset_path else None,
+            "dataset_sha256": dataset_hash,
+            "created_at": manifest["created_at"],
+            "finished_at": _utc_now(),
+            "results_path": str(results_path),
+        }
+    )
+    (out_dir / "summary.json").write_text(
+        json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    return summary
