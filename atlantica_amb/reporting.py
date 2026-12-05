@@ -45,19 +45,19 @@ def _model_label(summary: dict[str, Any]) -> str:
 
 def _format_rate(value: Any) -> str:
     if value is None:
-        return "—"
+        return "n/a"
     return f"{float(value):.1%}"
 
 
 def _format_cost(value: Any) -> str:
     if value is None:
-        return "—"
+        return "n/a"
     return f"${float(value):.4f}"
 
 
 def _format_latency(value: Any) -> str:
     if value is None:
-        return "—"
+        return "n/a"
     return f"{float(value):.0f} ms"
 
 
@@ -121,11 +121,11 @@ def compare_markdown(
             for bucket_key in all_keys:
                 counts = bucket.get(bucket_key)
                 if not counts:
-                    row.append("—")
+                    row.append("n/a")
                     continue
                 scored = int(counts.get("pass", 0)) + int(counts.get("fail", 0))
                 row.append(
-                    f"{counts.get('pass', 0)}/{scored}" if scored else "—"
+                    f"{counts.get('pass', 0)}/{scored}" if scored else "n/a"
                 )
             rows.append(row)
         lines.append(markdown_table(headers, rows))
