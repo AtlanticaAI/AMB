@@ -37,9 +37,9 @@ Blind 0–100 evaluation on all 60 AMB v0.1 cases (higher is better):
 | Model | AMB Overall | AMB Tamazight | Language Match | Critical Errors |
 |---|---:|---:|---:|---:|
 | **Atlantica 1.0** (`26B-A4B`, LoRA + RAG, 3-run mean*) | **83.3** | **92.2** | **95.0%** | **0** |
-| Jais 3 MoVA (`36B-A4B`) | 69.4 | 15.0 | 79.2% | — |
-| Atlas-Chat (`9B`) | 53.1 | 15.0 | 86.7% | — |
-| Qwen 3.8 (`27B`) | 50.0 | 16.7 | 85.0% | — |
+| Jais 3 MoVA (`36B-A4B`) | 69.4 | 15.0 | 79.2% | n/a |
+| Atlas-Chat (`9B`) | 53.1 | 15.0 | 86.7% | n/a |
+| Qwen 3.8 (`27B`) | 50.0 | 16.7 | 85.0% | n/a |
 
 *\*Atlantica 1.0 3-run confirmation used our stricter direct judge (~7 points stricter than the sweep judge on identical outputs). See [atlantica.ma/models](https://atlantica.ma/models#benchmarks) for full LLM + Speech benchmark charts.*
 
@@ -47,11 +47,11 @@ Blind 0–100 evaluation on all 60 AMB v0.1 cases (higher is better):
 
 ## Quick start (zero dependencies)
 
-Requires **Python 3.10+** — no third-party packages required.
+Requires **Python 3.10+**, with no third-party packages required.
 
 ```bash
-git clone https://github.com/AtlanticaAI/atlantica-amb.git
-cd atlantica-amb
+git clone https://github.com/AtlanticaAI/AMB.git
+cd AMB
 
 # 1. Validate the public benchmark dataset
 python3 -m atlantica_amb validate data/amb-v0.1-public.jsonl
@@ -140,9 +140,9 @@ Automatic checks (`must_include`, `must_not_include`, `regex`, `min_similarity`,
 
 ## Related open-source tools by Atlantica
 
-- [`AtlanticaAI/atlantica-tifinagh`](https://github.com/AtlanticaAI/atlantica-tifinagh) — Deterministic 3-script Moroccan Tamazight converter (IRCAM Neo-Tifinagh, Latin, Arabic) for Python & TypeScript.
-- [Atlantica Platform & API](https://atlantica.ma) — Sovereign Moroccan chat & speech API (Darija, Tamazight, Arabic, French) with Zero Data Retention.
+- [`AtlanticaAI/Tifinagh`](https://github.com/AtlanticaAI/Tifinagh): Deterministic 3-script Moroccan Tamazight converter (IRCAM Neo-Tifinagh, Latin, Arabic) for Python & TypeScript.
+- [Atlantica Platform & API](https://atlantica.ma): Sovereign Moroccan chat & speech API (Darija, Tamazight, Arabic, French) with Zero Data Retention.
 
 ## License
 
-Apache License 2.0 — Copyright 2026 Atlantica.
+Apache License 2.0. Copyright 2026 Atlantica.

@@ -26,8 +26,8 @@ dependencies = []
 
 [project.urls]
 Homepage = "https://atlantica.ma"
-Repository = "https://github.com/AtlanticaAI/atlantica-amb"
-Issues = "https://github.com/AtlanticaAI/atlantica-amb/issues"
+Repository = "https://github.com/AtlanticaAI/AMB"
+Issues = "https://github.com/AtlanticaAI/AMB/issues"
 
 [project.scripts]
 amb = "atlantica_amb.cli:main"
