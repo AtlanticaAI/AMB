@@ -119,15 +119,17 @@ def score_case(case: EvalCase, output: str) -> Score:
             None, normalize(case.reference), normalized_output
         ).ratio()
 
-    automatic_pass: bool | None = all(checks.values()) if checks else None
-    if similarity is not None and case.checks.min_similarity is not None:
+    if case.checks.min_similarity is not None:
         threshold = case.checks.min_similarity
-        if similarity < threshold:
-            reasons.append(f"similarity {similarity:.2f} is below threshold {threshold:.2f}")
-            automatic_pass = False
-        elif automatic_pass is None:
-            automatic_pass = True
+        ok = similarity is not None and similarity >= threshold
+        checks["min_similarity"] = ok
+        if not ok:
+            if similarity is None:
+                reasons.append(f"missing reference for min_similarity threshold {threshold:.2f}")
+            else:
+                reasons.append(f"similarity {similarity:.2f} is below threshold {threshold:.2f}")
 
+    automatic_pass: bool | None = all(checks.values()) if checks else None
     manual_review_required = bool(case.rubric) or not checks
 
     if automatic_pass is False:

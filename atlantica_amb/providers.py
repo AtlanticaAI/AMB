@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 import urllib.error
 import urllib.request
 from typing import Any, Protocol
@@ -15,8 +16,11 @@ from typing import Any, Protocol
 from .schema import EvalCase
 
 
+DEFAULT_USER_AGENT = "atlantica-amb/0.1 (+https://atlantica.ma)"
+_RETRYABLE_HTTP_STATUSES = frozenset({429, 502, 503, 504})
+
 _REASONING_BLOCKS = re.compile(
-    r"^\s*(?:<think>.*?</think>|<\|channel>thought.*?<channel\|>)\s*",
+    r"^\s*(?:<think>(?:.*?</think>|.*)|<\|channel>thought(?:.*?<channel\|>|.*))\s*",
     flags=re.DOTALL,
 )
 
@@ -26,7 +30,8 @@ def strip_reasoning(text: str) -> str:
 
     Scoring must see only the answer. Servers with a reasoning parser move the
     reasoning to `reasoning_content`; without one, `<think>...</think>` (Qwen,
-    Jais) or Gemma's thought channel can appear at the start of `content`.
+    Jais) or Gemma's thought channel can appear at the start of `content`,
+    including an unclosed block if generation was truncated at `max_tokens`.
     """
     return _REASONING_BLOCKS.sub("", text, count=1)
 
@@ -100,6 +105,8 @@ class OpenAICompatibleProvider:
         completion_usd_per_million: float | None = None,
         extra_body: dict[str, Any] | None = None,
         merge_system: bool = False,
+        max_retries: int = 2,
+        retry_backoff_seconds: float = 1.0,
     ) -> None:
         self.model = model
         # Some chat templates (Gemma 2) reject a system role; fold it into the
@@ -118,6 +125,8 @@ class OpenAICompatibleProvider:
         self.extra_headers = dict(extra_headers or {})
         self.prompt_usd_per_million = prompt_usd_per_million
         self.completion_usd_per_million = completion_usd_per_million
+        self.max_retries = max(0, int(max_retries))
+        self.retry_backoff_seconds = max(0.0, float(retry_backoff_seconds))
         self.last_usage: dict[str, Any] | None = None
         self.last_cost_usd: float | None = None
 
@@ -141,7 +150,11 @@ class OpenAICompatibleProvider:
         for key, value in self.extra_body.items():
             if key not in payload:
                 payload[key] = value
-        headers = {"Content-Type": "application/json", **self.extra_headers}
+        headers = {
+            "Content-Type": "application/json",
+            "User-Agent": DEFAULT_USER_AGENT,
+            **self.extra_headers,
+        }
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
 
@@ -152,16 +165,28 @@ class OpenAICompatibleProvider:
             method="POST",
         )
 
-        try:
-            with urllib.request.urlopen(request, timeout=self.timeout) as response:
-                body = response.read().decode("utf-8", errors="replace")
-        except urllib.error.HTTPError as exc:
-            detail = exc.read().decode("utf-8", errors="replace")[:1500]
-            raise ProviderError(f"HTTP {exc.code} from {self.url}: {detail}") from exc
-        except urllib.error.URLError as exc:
-            raise ProviderError(f"could not reach {self.url}: {exc.reason}") from exc
-        except TimeoutError as exc:
-            raise ProviderError(f"request to {self.url} timed out") from exc
+        body = ""
+        attempts = self.max_retries + 1
+        for attempt in range(attempts):
+            try:
+                with urllib.request.urlopen(request, timeout=self.timeout) as response:
+                    body = response.read().decode("utf-8", errors="replace")
+                break
+            except urllib.error.HTTPError as exc:
+                try:
+                    detail = exc.read().decode("utf-8", errors="replace")[:1500]
+                finally:
+                    exc.close()
+                if exc.code in _RETRYABLE_HTTP_STATUSES and attempt + 1 < attempts:
+                    delay = self.retry_backoff_seconds * (2**attempt)
+                    if delay > 0:
+                        time.sleep(delay)
+                    continue
+                raise ProviderError(f"HTTP {exc.code} from {self.url}: {detail}") from exc
+            except urllib.error.URLError as exc:
+                raise ProviderError(f"could not reach {self.url}: {exc.reason}") from exc
+            except TimeoutError as exc:
+                raise ProviderError(f"request to {self.url} timed out") from exc
 
         try:
             data = json.loads(body)

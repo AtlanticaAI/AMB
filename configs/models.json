@@ -20,11 +20,16 @@
     },
     "jais-3-mova": {
       "provider": "openai",
-      "model": "inceptionai/jais-adapted-70b-chat",
+      "model": "inception42/Jais-3-MoVA-36B-A4B",
       "base_url": "http://localhost:8000/v1",
       "api_key_env": "LOCAL_VLLM_API_KEY",
       "temperature": 0.0,
-      "max_tokens": 768
+      "max_tokens": 3072,
+      "extra_body": {
+        "chat_template_kwargs": {
+          "reasoning_effort": "low"
+        }
+      }
     },
     "atlas-chat-9b": {
       "provider": "openai",
@@ -32,15 +37,21 @@
       "base_url": "http://localhost:8000/v1",
       "api_key_env": "LOCAL_VLLM_API_KEY",
       "temperature": 0.0,
-      "max_tokens": 768
+      "max_tokens": 768,
+      "merge_system": true
     },
     "qwen-27b": {
       "provider": "openai",
-      "model": "Qwen/Qwen3-27B",
+      "model": "Qwen/Qwen3.8-27B",
       "base_url": "http://localhost:8000/v1",
       "api_key_env": "LOCAL_VLLM_API_KEY",
       "temperature": 0.0,
-      "max_tokens": 768
+      "max_tokens": 768,
+      "extra_body": {
+        "chat_template_kwargs": {
+          "enable_thinking": false
+        }
+      }
     }
   }
 }

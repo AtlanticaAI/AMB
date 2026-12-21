@@ -40,6 +40,7 @@ class RunResult:
     usage: dict[str, Any] | None
     cost_usd: float | None
     timestamp: str
+    script: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -47,6 +48,7 @@ class RunResult:
             "task": self.task,
             "language": self.language,
             "variety": self.variety,
+            "script": self.script,
             "region": self.region,
             "tags": list(self.tags),
             "difficulty": self.difficulty,
@@ -126,7 +128,7 @@ def summarize(results: list[dict[str, Any]]) -> dict[str, Any]:
             (by_task, str(row.get("task", "unknown"))),
             (by_language, str(row.get("language", "unknown"))),
             (by_variety, str(row.get("variety", "unknown"))),
-            (by_script, str(row.get("script", "unknown"))),
+            (by_script, str(row.get("script") or "unknown")),
             (by_difficulty, str(row.get("difficulty", "unknown"))),
             (by_source_type, str(row.get("source_type", "unknown"))),
             (by_review_status, str(row.get("review_status", "unknown"))),
@@ -202,6 +204,7 @@ def run_cases(
     *,
     dataset_path: str | Path | None = None,
     resume: bool = False,
+    retry_errors: bool = False,
     force: bool = False,
     progress: ProgressCallback | None = None,
     concurrency: int = 1,
@@ -220,6 +223,8 @@ def run_cases(
     """
     if resume and force:
         raise ValueError("resume and force cannot be used together")
+    if retry_errors and not resume:
+        raise ValueError("retry_errors requires resume=True")
     if not cases:
         raise ValueError("no cases to run")
 
@@ -251,6 +256,7 @@ def run_cases(
                 f"{results_path} already exists; use resume=True or force=True"
             )
 
+    old_manifest: dict[str, Any] | None = None
     if resume and manifest_path.exists():
         old_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         if (
@@ -274,10 +280,22 @@ def run_cases(
         "case_count": len(cases),
         "case_ids": [case.id for case in cases],
     }
-    if resume and manifest_path.exists():
-        old_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if resume and old_manifest is not None:
         manifest["created_at"] = old_manifest.get("created_at", created_at)
         manifest["resumed_at"] = _utc_now()
+        if manifest["dataset"] is None:
+            manifest["dataset"] = old_manifest.get("dataset")
+            manifest["dataset_sha256"] = old_manifest.get("dataset_sha256")
+        old_ids = old_manifest.get("case_ids")
+        if isinstance(old_ids, list):
+            merged_ids = [cid for cid in old_ids if isinstance(cid, str)]
+            seen = set(merged_ids)
+            for case in cases:
+                if case.id not in seen:
+                    merged_ids.append(case.id)
+                    seen.add(case.id)
+            manifest["case_ids"] = merged_ids
+            manifest["case_count"] = len(merged_ids)
     manifest_path.write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
@@ -301,6 +319,7 @@ def run_cases(
             task=case.task.value,
             language=case.language.value,
             variety=case.variety.value,
+            script=case.script.value,
             region=case.region,
             tags=list(case.tags),
             difficulty=case.difficulty.value,
@@ -317,6 +336,20 @@ def run_cases(
             cost_usd=cost_usd,
             timestamp=_utc_now(),
         ).to_dict()
+
+    retrying_ids: set[str] = set()
+    if retry_errors:
+        retrying_ids = {
+            case.id
+            for case in cases
+            if case.id in existing_rows and bool(existing_rows[case.id].get("error"))
+        }
+        if retrying_ids:
+            for cid in retrying_ids:
+                existing_rows.pop(cid, None)
+            with results_path.open("w", encoding="utf-8") as handle:
+                for kept in existing_rows.values():
+                    handle.write(json.dumps(kept, ensure_ascii=False) + "\n")
 
     by_id: dict[str, dict[str, Any]] = dict(existing_rows)
     todo = [case for case in cases if case.id not in existing_rows]

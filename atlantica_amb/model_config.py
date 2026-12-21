@@ -28,6 +28,7 @@ class ModelConfig:
     # Extra request fields merged into the chat-completions payload, e.g.
     # {"chat_template_kwargs": {"enable_thinking": false}} for vLLM.
     extra_body: dict[str, Any] | None = None
+    merge_system: bool = False
 
 
 def _optional_float(value: Any, field_name: str, config_name: str) -> float | None:
@@ -73,15 +74,18 @@ def load_model_configs(path: str | Path) -> dict[str, ModelConfig]:
         extra_body = raw.get("extra_body")
         if extra_body is not None and not isinstance(extra_body, dict):
             raise ValueError(f"{path}: model {name!r}: extra_body must be an object")
+        merge_system = raw.get("merge_system", False)
+        if not isinstance(merge_system, bool):
+            raise ValueError(f"{path}: model {name!r}: merge_system must be a boolean")
         configs[name] = ModelConfig(
             name=name,
             provider=provider,
             model=model,
             base_url=str(raw.get("base_url", "https://openrouter.ai/api/v1")),
             api_key_env=str(raw.get("api_key_env", "OPENROUTER_API_KEY")),
-            temperature=temperature or 0.0,
+            temperature=0.0 if temperature is None else temperature,
             max_tokens=max_tokens,
-            timeout=timeout or 60.0,
+            timeout=60.0 if timeout is None else timeout,
             prompt_usd_per_million=_optional_float(
                 raw.get("prompt_usd_per_million"),
                 "prompt_usd_per_million",
@@ -93,5 +97,6 @@ def load_model_configs(path: str | Path) -> dict[str, ModelConfig]:
                 name,
             ),
             extra_body=extra_body,
+            merge_system=merge_system,
         )
     return configs
