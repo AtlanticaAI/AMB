@@ -79,7 +79,7 @@ amb validate data/amb-v0.1-public.jsonl
 ### Against the Atlantica API
 
 ```bash
-export ATLANTICA_API_KEY="atk_..."
+export ATLANTICA_API_KEY="atl_live_..."
 python3 -m atlantica_amb run data/amb-v0.1-public.jsonl \
   --model-config atlantica-1.0 \
   --out runs/atlantica-1.0
@@ -107,7 +107,9 @@ python3 -m atlantica_amb run data/amb-v0.1-public.jsonl \
 | `--language darija` / `tamazight` | Filter by language track |
 | `--limit 10` | Run only the first N matching cases |
 | `--resume` | Skip already-completed case IDs in `--out` |
+| `--retry-errors` | Re-run previously errored cases when resuming a run |
 | `--force` | Overwrite an existing run directory |
+| `--concurrency N` | Run up to N requests in parallel (default `1`) |
 | `--temperature 0` | Deterministic decoding (default `0.0`) |
 
 ---

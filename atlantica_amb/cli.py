@@ -75,9 +75,35 @@ def _cmd_list(args: argparse.Namespace) -> int:
     return 0
 
 
+_DEFAULT_CONFIG = "configs/models.json"
+_REPO_DEFAULT_CONFIG = Path(__file__).resolve().parents[1] / "configs" / "models.json"
+
+
+def _resolve_config_path(config_arg: str) -> Path:
+    path = Path(config_arg)
+    if path.exists():
+        return path
+    if config_arg == _DEFAULT_CONFIG and _REPO_DEFAULT_CONFIG.exists():
+        return _REPO_DEFAULT_CONFIG
+    return path
+
+
+def _parse_extra_body(raw: str | None) -> dict | None:
+    if not raw:
+        return None
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"--extra-body must be valid JSON: {exc}") from exc
+    if not isinstance(parsed, dict):
+        raise ValueError("--extra-body must be a JSON object")
+    return parsed
+
+
 def _make_provider(args: argparse.Namespace) -> Provider:
+    cli_extra_body = _parse_extra_body(args.extra_body)
     if args.model_config:
-        configs = load_model_configs(args.config)
+        configs = load_model_configs(_resolve_config_path(args.config))
         try:
             config = configs[args.model_config]
         except KeyError:
@@ -98,16 +124,36 @@ def _make_provider(args: argparse.Namespace) -> Provider:
                 f"environment variable {config.api_key_env!r} is not set; "
                 "export the API key for this model config"
             )
+        merged_extra_body: dict | None = None
+        if config.extra_body or cli_extra_body:
+            merged_extra_body = {**(config.extra_body or {}), **(cli_extra_body or {})}
         return OpenAICompatibleProvider(
             model=config.model,
             base_url=config.base_url,
             api_key=api_key,
-            temperature=config.temperature,
-            max_tokens=config.max_tokens,
-            timeout=config.timeout,
-            prompt_usd_per_million=config.prompt_usd_per_million,
-            completion_usd_per_million=config.completion_usd_per_million,
-            extra_body=config.extra_body,
+            temperature=(
+                args.temperature if args.temperature is not None else config.temperature
+            ),
+            max_tokens=(
+                args.max_tokens if args.max_tokens is not None else config.max_tokens
+            ),
+            timeout=args.timeout if args.timeout is not None else config.timeout,
+            prompt_usd_per_million=(
+                args.prompt_usd_per_million
+                if args.prompt_usd_per_million is not None
+                else config.prompt_usd_per_million
+            ),
+            completion_usd_per_million=(
+                args.completion_usd_per_million
+                if args.completion_usd_per_million is not None
+                else config.completion_usd_per_million
+            ),
+            extra_body=merged_extra_body,
+            merge_system=(
+                args.merge_system
+                if args.merge_system is not None
+                else config.merge_system
+            ),
         )
 
     provider_name = args.provider or "mock"
@@ -135,14 +181,14 @@ def _make_provider(args: argparse.Namespace) -> Provider:
         model=args.model,
         base_url=args.base_url,
         api_key=api_key,
-        temperature=args.temperature,
-        max_tokens=args.max_tokens,
-        timeout=args.timeout,
+        temperature=0.0 if args.temperature is None else args.temperature,
+        max_tokens=512 if args.max_tokens is None else args.max_tokens,
+        timeout=60.0 if args.timeout is None else args.timeout,
         extra_headers=extra_headers,
         prompt_usd_per_million=args.prompt_usd_per_million,
         completion_usd_per_million=args.completion_usd_per_million,
-        extra_body=json.loads(args.extra_body) if args.extra_body else None,
-        merge_system=args.merge_system,
+        extra_body=cli_extra_body,
+        merge_system=bool(args.merge_system),
     )
 
 
@@ -177,8 +223,15 @@ def _cmd_run(args: argparse.Namespace) -> int:
 
     provider = _make_provider(args)
     out_dir = Path(args.out)
-    if args.resume:
-        print(f"Resuming run in {out_dir}; completed cases will be skipped.")
+    resume = bool(args.resume or args.retry_errors)
+    if resume:
+        if args.retry_errors:
+            print(
+                f"Resuming run in {out_dir}; completed cases will be skipped "
+                "and errored cases will be retried."
+            )
+        else:
+            print(f"Resuming run in {out_dir}; completed cases will be skipped.")
     print(
         f"Running {len(cases)} case(s) with provider={provider.name!r}, "
         f"model={provider.model!r}"
@@ -189,7 +242,8 @@ def _cmd_run(args: argparse.Namespace) -> int:
         provider,
         out_dir,
         dataset_path=args.dataset,
-        resume=args.resume,
+        resume=resume,
+        retry_errors=args.retry_errors,
         force=args.force,
         progress=_progress,
         concurrency=args.concurrency,
@@ -344,16 +398,45 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--language", choices=[item.value for item in Language])
     run.add_argument("--limit", type=int)
     run.add_argument("--resume", action="store_true")
+    run.add_argument(
+        "--retry-errors",
+        action="store_true",
+        help="re-run previously errored cases when resuming a run",
+    )
     run.add_argument("--force", action="store_true")
-    run.add_argument("--temperature", type=float, default=0.0)
-    run.add_argument("--max-tokens", type=int, default=512)
-    run.add_argument("--timeout", type=float, default=60.0)
-    run.add_argument("--merge-system", action="store_true",
-                     help="fold the system prompt into the user turn (templates without a system role)")
-    run.add_argument("--concurrency", type=int, default=1,
-                     help="parallel requests (each worker gets its own provider)")
+    run.add_argument(
+        "--temperature",
+        type=float,
+        default=None,
+        help="sampling temperature (default: 0.0, or model config value)",
+    )
+    run.add_argument(
+        "--max-tokens",
+        type=int,
+        default=None,
+        help="maximum completion tokens (default: 512, or model config value)",
+    )
+    run.add_argument(
+        "--timeout",
+        type=float,
+        default=None,
+        help="HTTP timeout in seconds (default: 60.0, or model config value)",
+    )
+    run.add_argument(
+        "--merge-system",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="fold the system prompt into the user turn (templates without a system role)",
+    )
+    run.add_argument(
+        "--concurrency",
+        type=int,
+        default=1,
+        help="parallel requests (each worker gets its own provider)",
+    )
     run.add_argument(
         "--extra-body",
+        default=None,
         help='JSON merged into each request, e.g. \'{"chat_template_kwargs": {"enable_thinking": false}}\'',
     )
     run.add_argument(

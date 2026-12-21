@@ -166,6 +166,38 @@ class ReportingTests(unittest.TestCase):
             self.assertEqual(row["case_id"], "case-2")
             self.assertTrue(row["manual_review_required"])
 
+    def test_export_review_labels_errors_and_includes_reason(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dataset = Path(tmp) / "cases.jsonl"
+            dataset.write_text(
+                json.dumps(case_row("case-1"), ensure_ascii=False) + "\n",
+                encoding="utf-8",
+            )
+            run_dir = self._write_run(
+                tmp,
+                [
+                    {
+                        "case_id": "case-1",
+                        "model": "mock-v1",
+                        "provider": "openai",
+                        "output": None,
+                        "error": "ProviderError: HTTP 503 from https://example.com/v1",
+                        "score": None,
+                        "latency_ms": 12.0,
+                        "cost_usd": None,
+                    }
+                ],
+                {"provider": "openai", "model": "mock-v1", "total": 1, "error": 1},
+            )
+            out = Path(tmp) / "review.csv"
+            count = export_review(run_dir, out, dataset_path=dataset)
+            self.assertEqual(count, 1)
+            with out.open(encoding="utf-8-sig", newline="") as handle:
+                rows = list(csv.DictReader(handle))
+            self.assertEqual(rows[0]["automatic_result"], "error")
+            self.assertIn("HTTP 503", rows[0]["automatic_reasons"])
+            self.assertEqual(rows[0]["manual_review_required"], "False")
+
 
 if __name__ == "__main__":
     unittest.main()
