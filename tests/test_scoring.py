@@ -58,7 +58,19 @@ class ScoringTests(unittest.TestCase):
         score = score_case(case, "شي حاجة أخرى تماما")
         self.assertFalse(score.passed)
         self.assertIsNotNone(score.similarity)
+        self.assertFalse(score.checks["min_similarity"])
         self.assertTrue(any("below threshold" in reason for reason in score.reasons))
+
+    def test_min_similarity_only_auto_passes(self):
+        case = make_case(
+            reference="بغيت نمشي للدار.",
+            checks={"must_include": [], "min_similarity": 0.8},
+            rubric=[],
+        )
+        score = score_case(case, "بغيت نمشي للدار.")
+        self.assertTrue(score.passed)
+        self.assertTrue(score.checks["min_similarity"])
+        self.assertFalse(score.manual_review_required)
 
     def test_rubric_requires_manual_review(self):
         case = make_case(rubric=["Natural Darija", "Friendly tone"])

@@ -161,7 +161,9 @@ REVIEW_FIELDS = [
 ]
 
 
-def _score_label(score: dict[str, Any] | None) -> str:
+def _score_label(score: dict[str, Any] | None, *, error: str | None = None) -> str:
+    if error:
+        return "error"
     score = score or {}
     if score.get("passed") is True:
         return "pass"
@@ -217,9 +219,13 @@ def export_review(
         case = cases.get(result.get("case_id"))
         if case is None:
             continue
+        error = result.get("error")
         score = result.get("score") or {}
         if only_manual and score.get("manual_review_required") is not True:
             continue
+        reasons = [str(reason) for reason in (score.get("reasons") or [])]
+        if error:
+            reasons.append(str(error))
         rows.append(
             {
                 "case_id": case.id,
@@ -235,8 +241,8 @@ def export_review(
                 "model": result.get("model", ""),
                 "provider": result.get("provider", ""),
                 "model_output": result.get("output") or "",
-                "automatic_result": _score_label(score),
-                "automatic_reasons": "; ".join(score.get("reasons") or []),
+                "automatic_result": _score_label(score, error=error),
+                "automatic_reasons": "; ".join(reasons),
                 "manual_review_required": score.get("manual_review_required", False),
                 "rubric": "; ".join(case.rubric),
                 "latency_ms": result.get("latency_ms", ""),

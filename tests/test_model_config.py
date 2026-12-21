@@ -60,8 +60,70 @@ class ModelConfigTests(unittest.TestCase):
         configs = load_model_configs(path)
         self.assertIn("atlantica-1.0", configs)
         self.assertIn("local-vllm", configs)
+        self.assertIn("jais-3-mova", configs)
+        self.assertIn("atlas-chat-9b", configs)
+        self.assertIn("qwen-27b", configs)
         self.assertEqual(configs["atlantica-1.0"].base_url, "https://api.atlantica.ma/v1")
         self.assertEqual(configs["atlantica-1.0"].api_key_env, "ATLANTICA_API_KEY")
+        self.assertEqual(configs["jais-3-mova"].model, "inception42/Jais-3-MoVA-36B-A4B")
+        self.assertEqual(configs["qwen-27b"].model, "Qwen/Qwen3.8-27B")
+        self.assertTrue(configs["atlas-chat-9b"].merge_system)
+
+    def test_cli_model_config_overrides_and_relative_config_resolution(self):
+        import os
+        from unittest import mock
+
+        from atlantica_amb.cli import _make_provider, build_parser
+
+        parser = build_parser()
+        with tempfile.TemporaryDirectory() as tmp:
+            cwd = os.getcwd()
+            try:
+                os.chdir(tmp)
+                args = parser.parse_args(
+                    [
+                        "run",
+                        "dummy.jsonl",
+                        "--model-config",
+                        "atlas-chat-9b",
+                        "--out",
+                        tmp,
+                        "--temperature",
+                        "0.3",
+                        "--max-tokens",
+                        "256",
+                        "--timeout",
+                        "15",
+                        "--no-merge-system",
+                        "--extra-body",
+                        '{"seed": 42}',
+                    ]
+                )
+                with mock.patch.dict(os.environ, {"LOCAL_VLLM_API_KEY": "test-key"}):
+                    provider = _make_provider(args)
+            finally:
+                os.chdir(cwd)
+        self.assertEqual(provider.model, "MBZUAI-Paris/Atlas-Chat-9B")
+        self.assertEqual(provider.temperature, 0.3)
+        self.assertEqual(provider.max_tokens, 256)
+        self.assertEqual(provider.timeout, 15.0)
+        self.assertFalse(provider.merge_system)
+        self.assertEqual(provider.extra_body, {"seed": 42})
+
+    def test_cli_model_config_inherits_merge_system_when_not_overridden(self):
+        import os
+        from unittest import mock
+
+        from atlantica_amb.cli import _make_provider, build_parser
+
+        parser = build_parser()
+        args = parser.parse_args(
+            ["run", "dummy.jsonl", "--model-config", "atlas-chat-9b", "--out", "/tmp/out"]
+        )
+        with mock.patch.dict(os.environ, {"LOCAL_VLLM_API_KEY": "test-key"}):
+            provider = _make_provider(args)
+        self.assertTrue(provider.merge_system)
+        self.assertEqual(provider.max_tokens, 768)
 
 
 if __name__ == "__main__":
