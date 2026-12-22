@@ -207,7 +207,8 @@ def export_review(
 
     rows: list[dict[str, Any]] = []
     for line_number, line in enumerate(
-        results_path.read_text(encoding="utf-8").splitlines(), start=1
+        # not splitlines(): it also breaks on U+2028, which JSON leaves unescaped
+        results_path.read_text(encoding="utf-8").split("\n"), start=1
     ):
         line = line.strip()
         if not line:

@@ -99,7 +99,11 @@ def score_case(case: EvalCase, output: str) -> Score:
     for pattern in case.checks.regex:
         key = f"regex:{pattern}"
         try:
-            ok = re.search(pattern, output, flags=re.IGNORECASE | re.UNICODE) is not None
+            # The normalized text lets a pattern match through diacritics and punctuation
+            ok = any(
+                re.search(pattern, text, flags=re.IGNORECASE | re.UNICODE)
+                for text in (output, normalized_output)
+            )
         except re.error as exc:
             raise ValueError(f"invalid regex in case {case.id!r}: {pattern!r}: {exc}") from exc
         checks[key] = ok

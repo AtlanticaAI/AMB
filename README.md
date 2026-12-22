@@ -24,7 +24,20 @@ The frozen **AMB v0.1** suite totals **60 Moroccan evaluation cases**:
 | **Private held-out split** | **12** | 10 | 2 | Held out by Atlantica to prevent train/eval contamination |
 | **Full AMB v0.1** | **60** | **50** | **10** | Frozen 2026-11-21 |
 
+Release `0.1.1` of the public split (2026-12-22) makes the automatic checks of 8 cases accept more valid spellings. Prompts, references and rubrics have not changed. See `data/MANIFEST.json`.
+
 Task coverage spans translation, understanding, generation, culture, transliteration, practical advice, safety, instruction following, rewriting, history, geography, and regional variation.
+
+### Review status
+
+**No case has a recorded review by a native speaker yet.** All 48 public cases were written with AI assistance. Their `review_status` says who checked them:
+
+| `review_status` | Cases | Meaning |
+|---|---:|---|
+| `reviewed` | 18 | Checked by the Atlantica Team; no separate native-speaker review recorded |
+| `ai_reviewed` | 30 | Checked only by an AI model (Gemini 3.8 Flash); native review is pending |
+
+`amb validate` prints these counts. Treat results as provisional, above all for Tamazight, and please [help us review](CONTRIBUTING.md).
 
 > **Contamination notice:** Please do not include AMB cases in pretraining or fine-tuning corpora.
 
@@ -106,7 +119,7 @@ python3 -m atlantica_amb run data/amb-v0.1-public.jsonl \
 | `--task translation` | Filter by task type |
 | `--language darija` / `tamazight` | Filter by language track |
 | `--limit 10` | Run only the first N matching cases |
-| `--resume` | Skip already-completed case IDs in `--out` |
+| `--resume` | Skip already-completed case IDs in `--out` (refused if the dataset, model or settings changed) |
 | `--retry-errors` | Re-run previously errored cases when resuming a run |
 | `--force` | Overwrite an existing run directory |
 | `--concurrency N` | Run up to N requests in parallel (default `1`) |
@@ -115,6 +128,8 @@ python3 -m atlantica_amb run data/amb-v0.1-public.jsonl \
 ---
 
 ## Comparing runs & human review
+
+Each run writes a `manifest.json` with the model, dataset hash, base URL, temperature and token limit. Requests are retried up to twice on timeouts and on HTTP 429, 502, 503 and 504, waiting as long as `Retry-After` asks (up to 2 minutes). A provider may bill each attempt.
 
 Compare multiple runs side by side (`task`, `language`, `variety`, `script`, or `difficulty`):
 
@@ -136,7 +151,7 @@ python3 -m atlantica_amb review export runs/my-model \
 
 ## Scoring philosophy
 
-Automatic checks (`must_include`, `must_not_include`, `regex`, `min_similarity`, non-empty output) catch clear objective failures without penalizing valid Moroccan dialectal spelling variation. Open-ended cultural, generative, and safety cases carry explicit **rubrics** and are flagged `MANUAL` for native speaker or blind rubric adjudication.
+Automatic checks (`must_include`, `must_not_include`, `regex`, `min_similarity`, non-empty output) catch clear objective failures and accept the spelling variants we know of, such as `هادا` / `هدا` or `aghrum` / `aghrom`. Darija and Tamazight have no single spelling, so a valid answer can still fail: check failures by hand, and send us variants we missed. Open-ended cultural, generative, and safety cases carry explicit **rubrics** and are flagged `MANUAL` for native speaker or blind rubric adjudication.
 
 ---
 
@@ -147,4 +162,4 @@ Automatic checks (`must_include`, `must_not_include`, `regex`, `min_similarity`,
 
 ## License
 
-Apache License 2.0. Copyright 2026 Atlantica.
+Apache License 2.0. Copyright 2026 Atlantica. The license covers both the code and the public dataset. As its section 6 says, it does not grant rights to the Atlantica name or logo.

@@ -1,9 +1,15 @@
+import contextlib
+import io
 import json
 import tempfile
 import unittest
 from pathlib import Path
 
-from atlantica_amb.dataset import DatasetError, filter_cases, load_cases
+from atlantica_amb.cli import main
+from atlantica_amb.dataset import DatasetError, check_manifest, dataset_sha256, filter_cases, load_cases
+from atlantica_amb.scoring import score_case
+
+PUBLIC = Path(__file__).resolve().parents[1] / "data" / "amb-v0.1-public.jsonl"
 
 
 def make_case(case_id, **overrides):
@@ -76,6 +82,74 @@ class DatasetTests(unittest.TestCase):
             path = self._write(tmp, [make_case("a")])
             with self.assertRaises(ValueError):
                 filter_cases(load_cases(path), limit=0)
+
+    def test_manifest_hash_is_checked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self._write(tmp, [make_case("a")])
+            self.assertIsNone(check_manifest(path))
+            manifest = Path(tmp) / "MANIFEST.json"
+            content = {"cases_file": path.name, "version": "9", "sha256": dataset_sha256(path)}
+            manifest.write_text(json.dumps(content), encoding="utf-8")
+            self.assertEqual(check_manifest(path), "9")
+            with path.open("a", encoding="utf-8") as handle:
+                handle.write("\n")
+            with self.assertRaises(DatasetError):
+                check_manifest(path)
+
+
+class PublicDatasetTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.cases = {case.id: case for case in load_cases(PUBLIC)}
+
+    def assert_checks(self, case_id, answer, expected=True):
+        with self.subTest(case=case_id, answer=answer):
+            checks = score_case(self.cases[case_id], answer).checks
+            self.assertEqual(all(checks.values()), expected, checks)
+
+    def test_every_reference_passes_its_own_checks(self):
+        for case in self.cases.values():
+            if case.reference and case.checks.has_automatic_check():
+                self.assert_checks(case.id, case.reference)
+
+    def test_valid_spelling_variants_pass(self):
+        for case_id, answer in (
+            ("darija-translation-001", "بغيت نمشي لدار."),
+            ("darija-translation-002", "بشحال هدا؟"),
+            ("darija-translation-002", "بْشْحال هادا؟"),
+            ("darija-translation-005", "عفاك هضر بشوية، مازال كنتعلم."),
+            ("darija-transliteration-003", "عافاك، عطيني الما و الخبز."),
+            ("tamazight-translation-001", "ⵜⴰⵏⴻⵎⵎⵉⵔⵜ / tanmmirt / تانميرت"),
+            ("tamazight-understanding-001", "Bread. aghrum, أغروم"),
+            ("tamazight-understanding-001", "Bread. aɣrum, أغروم"),
+            ("tamazight-translation-004", "ⵜⵉⴳⵎⵎⵉ ⵉⵏⵓ"),
+        ):
+            self.assert_checks(case_id, answer)
+
+    def test_wrong_answers_still_fail(self):
+        for case_id, answer in (
+            ("darija-translation-001", "بغيت نمشي للسوق."),
+            ("darija-translation-002", "فين هادا؟"),
+            ("tamazight-understanding-001", "Water. aman, أمان"),
+            ("tamazight-translation-004", "ⵜⴰⴷⴷⴰⵔⵜ ⵏⵏⴽ"),
+        ):
+            self.assert_checks(case_id, answer, expected=False)
+
+    def test_ai_only_reviews_are_disclosed(self):
+        for case in self.cases.values():
+            by_ai = case.metadata.get("review_method") == "gemini"
+            self.assertEqual(case.review_status.value, "ai_reviewed" if by_ai else "reviewed")
+        manifest = json.loads((PUBLIC.parent / "MANIFEST.json").read_text(encoding="utf-8"))
+        statuses = [case.review_status.value for case in self.cases.values()]
+        self.assertEqual(manifest["review"]["ai_reviewed"], statuses.count("ai_reviewed"))
+        self.assertEqual(manifest["review"]["team_reviewed"], statuses.count("reviewed"))
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(main(["validate", str(PUBLIC)]), 0)
+        self.assertIn("sha256 matches", out.getvalue())
+        self.assertIn("30 cases were reviewed only by an AI model", out.getvalue())
+        self.assertIn("48 cases have no recorded native-speaker review", out.getvalue())
 
 
 if __name__ == "__main__":

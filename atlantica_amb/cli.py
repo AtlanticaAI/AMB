@@ -9,7 +9,7 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-from .dataset import DatasetError, filter_cases, load_cases
+from .dataset import DatasetError, check_manifest, filter_cases, load_cases
 from .model_config import load_model_configs
 from .providers import MockProvider, OpenAICompatibleProvider, Provider
 from .reporting import compare_markdown, export_review, load_run_summary
@@ -35,16 +35,27 @@ def _print_dataset_summary(cases) -> None:
 
 def _cmd_validate(args: argparse.Namespace) -> int:
     cases = load_cases(args.dataset)
+    version = check_manifest(args.dataset)
     print(f"OK: {len(cases)} cases in {args.dataset}")
+    if version:
+        print(f"  manifest:      sha256 matches, version {version}")
     _print_dataset_summary(cases)
-    unreviewed = sum(
-        1 for case in cases if case.review_status.value != "reviewed"
-    )
-    if unreviewed:
+    review = Counter(case.review_status.value for case in cases)
+    if review["draft"]:
         print(
-            f"WARNING: {unreviewed} cases are not marked "
-            "review_status='reviewed'; treat them as draft data."
+            f"WARNING: {review['draft']} cases are marked review_status='draft'; "
+            "treat them as draft data."
         )
+    if review["ai_reviewed"]:
+        print(
+            f"WARNING: {review['ai_reviewed']} cases were reviewed only by an AI "
+            "model (review_status='ai_reviewed')."
+        )
+    not_native = sum(
+        1 for case in cases if case.metadata.get("native_review") != "done"
+    )
+    if not_native:
+        print(f"WARNING: {not_native} cases have no recorded native-speaker review.")
     return 0
 
 
