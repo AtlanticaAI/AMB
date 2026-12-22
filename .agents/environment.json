@@ -1,0 +1,3 @@
+{
+  "install": "git config user.name \"Atlantica Team\" && git config user.email \"contact@atlantica.ma\" && pip install --no-input -e ."
+}
