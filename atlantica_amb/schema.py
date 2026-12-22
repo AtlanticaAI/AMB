@@ -87,6 +87,7 @@ class SourceType(str, Enum):
 
 class ReviewStatus(str, Enum):
     DRAFT = "draft"
+    AI_REVIEWED = "ai_reviewed"  # checked by an AI model, not by a person
     REVIEWED = "reviewed"
 
 
@@ -321,7 +322,7 @@ class EvalCase:
                 )
         if self.region is not None and not self.region.strip():
             raise ValidationError(f"case {self.id!r}: region must be non-empty")
-        if self.review_status == ReviewStatus.REVIEWED:
+        if self.review_status != ReviewStatus.DRAFT:
             if not self.reviewer:
                 raise ValidationError(
                     f"case {self.id!r}: reviewed cases require a reviewer"

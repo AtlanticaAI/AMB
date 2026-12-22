@@ -253,6 +253,115 @@ class RunnerTests(unittest.TestCase):
             self.assertTrue(a_row["score"]["passed"])
 
 
+class ResumeSafetyTests(unittest.TestCase):
+    def test_resume_drops_a_half_written_last_line(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            provider = FixedProvider({"a": "salam", "b": "salam"})
+            run_cases(make_cases(), provider, tmp)
+            path = Path(tmp) / "results.jsonl"
+            data = path.read_bytes()
+            for cut in (len(data) - 40, len(data) - 1):
+                path.write_bytes(data[:cut])
+                summary = run_cases(make_cases(), provider, tmp, resume=True)
+                self.assertEqual(summary["total"], 2)
+                rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+                self.assertEqual([row["case_id"] for row in rows], ["a", "b"])
+
+    def test_resume_still_rejects_a_broken_line_in_the_middle(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            provider = FixedProvider({"a": "salam", "b": "salam"})
+            run_cases(make_cases(), provider, tmp)
+            path = Path(tmp) / "results.jsonl"
+            path.write_text("{broken\n" + path.read_text(encoding="utf-8"), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "results.jsonl:1"):
+                run_cases(make_cases(), provider, tmp, resume=True)
+
+    def test_resume_rejects_a_changed_dataset(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            provider = FixedProvider({"a": "salam", "b": "salam"})
+            dataset = Path(tmp) / "cases.jsonl"
+            dataset.write_text("one", encoding="utf-8")
+            out = Path(tmp) / "run"
+            run_cases(make_cases(), provider, out, dataset_path=dataset)
+            run_cases(make_cases(), provider, out, dataset_path=dataset, resume=True)
+            dataset.write_text("two", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "dataset changed"):
+                run_cases(make_cases(), provider, out, dataset_path=dataset, resume=True)
+
+    def test_settings_are_recorded_and_compared_on_resume(self):
+        from unittest import mock
+
+        from atlantica_amb.providers import OpenAICompatibleProvider
+
+        def provider(**overrides):
+            options = {"model": "m", "base_url": "https://user:pw@x.example/v1?k=1", "api_key": "secret-key"}
+            return OpenAICompatibleProvider(**{**options, **overrides})
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(
+            OpenAICompatibleProvider, "complete", return_value="salam"
+        ):
+            run_cases(make_cases(), provider(max_tokens=99), tmp)
+            text = (Path(tmp) / "manifest.json").read_text(encoding="utf-8")
+            self.assertNotIn("secret-key", text)
+            self.assertNotIn("pw", text)
+            settings = json.loads(text)["settings"]
+            self.assertEqual(settings["base_url"], "https://x.example/v1")
+            self.assertEqual((settings["temperature"], settings["max_tokens"]), (0.0, 99))
+
+            run_cases(make_cases(), provider(max_tokens=99), tmp, resume=True)
+            with self.assertRaisesRegex(ValueError, "max_tokens, temperature"):
+                run_cases(make_cases(), provider(temperature=0.7), tmp, resume=True)
+
+
+class RetryTests(unittest.TestCase):
+    def _complete(self, *failures):
+        """Fail once with each error, then answer; return the answer and the waits."""
+        import io
+        from unittest import mock
+
+        from atlantica_amb.providers import OpenAICompatibleProvider
+
+        body = io.BytesIO(json.dumps({"choices": [{"message": {"content": "salam"}}]}).encode())
+        with (
+            mock.patch("urllib.request.urlopen", side_effect=[*failures, body]),
+            mock.patch("atlantica_amb.providers.time.sleep") as sleep,
+        ):
+            answer = OpenAICompatibleProvider(model="m", base_url="http://x/v1").complete(make_cases()[0])
+        return answer, [call.args[0] for call in sleep.call_args_list]
+
+    def _http_error(self, retry_after):
+        import io
+        import urllib.error
+
+        return urllib.error.HTTPError("http://x", 429, "slow down", {"Retry-After": retry_after}, io.BytesIO(b""))
+
+    def test_retry_after_is_honoured_and_capped(self):
+        self.assertEqual(self._complete(self._http_error("7")), ("salam", [7.0]))
+        self.assertEqual(self._complete(self._http_error("9999")), ("salam", [120.0]))
+        self.assertEqual(self._complete(self._http_error("soon")), ("salam", [1.0]))
+
+    def test_retry_after_accepts_a_date(self):
+        from datetime import datetime, timedelta, timezone
+        from email.utils import format_datetime
+
+        when = format_datetime(datetime.now(timezone.utc) + timedelta(seconds=30), usegmt=True)
+        _, waits = self._complete(self._http_error(when))
+        self.assertTrue(25 < waits[0] <= 30, waits)
+
+    def test_timeouts_are_retried_but_a_refused_connection_is_not(self):
+        import urllib.error
+
+        from atlantica_amb.providers import ProviderError
+
+        self.assertEqual(
+            self._complete(TimeoutError(), urllib.error.URLError(TimeoutError())), ("salam", [1.0, 2.0])
+        )
+        with self.assertRaisesRegex(ProviderError, "timed out"):
+            self._complete(TimeoutError(), TimeoutError(), TimeoutError())
+        with self.assertRaisesRegex(ProviderError, "could not reach"):
+            self._complete(urllib.error.URLError(ConnectionRefusedError("refused")))
+
+
 class ReasoningAndExtraBodyTests(unittest.TestCase):
     def test_strip_reasoning_blocks(self) -> None:
         from atlantica_amb.providers import strip_reasoning

@@ -10,7 +10,10 @@ import json
 import re
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from typing import Any, Protocol
 
 from .schema import EvalCase
@@ -18,6 +21,25 @@ from .schema import EvalCase
 
 DEFAULT_USER_AGENT = "atlantica-amb/0.1 (+https://atlantica.ma)"
 _RETRYABLE_HTTP_STATUSES = frozenset({429, 502, 503, 504})
+_MAX_RETRY_AFTER_SECONDS = 120.0
+
+
+def _retry_after_seconds(value: str | None) -> float:
+    """Read a ``Retry-After`` header (seconds or an HTTP date), capped; 0 if absent."""
+    if not value:
+        return 0.0
+    try:
+        seconds = float(value)
+    except ValueError:
+        try:
+            when = parsedate_to_datetime(value)
+        except (TypeError, ValueError):
+            return 0.0
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=timezone.utc)
+        seconds = (when - datetime.now(timezone.utc)).total_seconds()
+    # `not >` also turns NaN into 0
+    return min(seconds, _MAX_RETRY_AFTER_SECONDS) if seconds > 0 else 0.0
 
 _REASONING_BLOCKS = re.compile(
     r"^\s*(?:<think>(?:.*?</think>|.*)|<\|channel>thought(?:.*?<channel\|>|.*))\s*",
@@ -130,6 +152,18 @@ class OpenAICompatibleProvider:
         self.last_usage: dict[str, Any] | None = None
         self.last_cost_usd: float | None = None
 
+    @property
+    def settings(self) -> dict[str, Any]:
+        """What shapes the answers, saved in the run manifest. The key is left out."""
+        parts = urllib.parse.urlsplit(self.base_url)
+        return {
+            "base_url": parts._replace(netloc=parts.netloc.rpartition("@")[2], query="").geturl(),
+            "temperature": self.temperature,
+            "max_tokens": self.max_tokens,
+            "merge_system": self.merge_system,
+            "extra_body": self.extra_body,
+        }
+
     def _messages(self, case: EvalCase) -> list[dict[str, str]]:
         if case.system and self.merge_system:
             return [{"role": "user", "content": f"{case.system}\n\n{case.prompt}"}]
@@ -138,6 +172,11 @@ class OpenAICompatibleProvider:
             messages.append({"role": "system", "content": case.system})
         messages.append({"role": "user", "content": case.prompt})
         return messages
+
+    def _wait(self, attempt: int, retry_after: str | None = None) -> None:
+        delay = max(self.retry_backoff_seconds * (2**attempt), _retry_after_seconds(retry_after))
+        if delay > 0:
+            time.sleep(delay)
 
     def complete(self, case: EvalCase) -> str:
         payload: dict[str, Any] = {
@@ -178,15 +217,18 @@ class OpenAICompatibleProvider:
                 finally:
                     exc.close()
                 if exc.code in _RETRYABLE_HTTP_STATUSES and attempt + 1 < attempts:
-                    delay = self.retry_backoff_seconds * (2**attempt)
-                    if delay > 0:
-                        time.sleep(delay)
+                    self._wait(attempt, exc.headers.get("Retry-After") if exc.headers else None)
                     continue
                 raise ProviderError(f"HTTP {exc.code} from {self.url}: {detail}") from exc
-            except urllib.error.URLError as exc:
-                raise ProviderError(f"could not reach {self.url}: {exc.reason}") from exc
-            except TimeoutError as exc:
-                raise ProviderError(f"request to {self.url} timed out") from exc
+            except (urllib.error.URLError, TimeoutError, ConnectionResetError) as exc:
+                reason = getattr(exc, "reason", exc)
+                timed_out = isinstance(reason, TimeoutError)
+                if (timed_out or isinstance(reason, ConnectionResetError)) and attempt + 1 < attempts:
+                    self._wait(attempt)
+                    continue
+                if timed_out:
+                    raise ProviderError(f"request to {self.url} timed out") from exc
+                raise ProviderError(f"could not reach {self.url}: {reason}") from exc
 
         try:
             data = json.loads(body)

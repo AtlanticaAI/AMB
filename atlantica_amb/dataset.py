@@ -54,6 +54,26 @@ def load_cases(path: str | Path) -> list[EvalCase]:
     return cases
 
 
+def check_manifest(path: str | Path) -> str | None:
+    """Compare a dataset with the ``MANIFEST.json`` next to it.
+
+    Returns the manifest version, or None when no manifest describes this file.
+    """
+    path = Path(path)
+    manifest_path = path.parent / "MANIFEST.json"
+    if not manifest_path.exists():
+        return None
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise DatasetError(f"{manifest_path}: invalid JSON: {exc}") from exc
+    if not isinstance(manifest, dict) or manifest.get("cases_file") != path.name:
+        return None
+    if manifest.get("sha256") != dataset_sha256(path):
+        raise DatasetError(f"{path}: sha256 does not match {manifest_path}")
+    return str(manifest.get("version", "unknown"))
+
+
 def filter_cases(
     cases: Iterable[EvalCase],
     *,

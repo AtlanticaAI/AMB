@@ -67,6 +67,36 @@ class RunResult:
         }
 
 
+def _load_rows(results_path: Path) -> dict[str, dict[str, Any]]:
+    """Read earlier results, dropping a last line cut short by an interrupted run."""
+    text = results_path.read_text(encoding="utf-8", errors="replace")
+    lines = text.split("\n")
+    rows: dict[str, dict[str, Any]] = {}
+    for line_number, line in enumerate(lines, start=1):
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError as exc:
+            if line_number == len(lines):
+                break
+            raise ValueError(f"{results_path}:{line_number}: invalid JSON: {exc}") from exc
+        if isinstance(row, dict) and isinstance(row.get("case_id"), str):
+            rows[row["case_id"]] = row
+    if text and not text.endswith("\n"):
+        # New rows are appended, so the file has to end with a complete line
+        _write_rows(results_path, rows)
+    return rows
+
+
+def _write_rows(results_path: Path, rows: dict[str, dict[str, Any]]) -> None:
+    partial = results_path.with_suffix(".jsonl.tmp")
+    with partial.open("w", encoding="utf-8") as handle:
+        for row in rows.values():
+            handle.write(json.dumps(row, ensure_ascii=False) + "\n")
+    partial.replace(results_path)
+
+
 ProgressCallback = Callable[[int, int, dict[str, Any]], None]
 
 
@@ -236,19 +266,7 @@ def run_cases(
     existing_rows: dict[str, dict[str, Any]] = {}
     if results_path.exists():
         if resume:
-            with results_path.open(encoding="utf-8") as handle:
-                for line_number, line in enumerate(handle, start=1):
-                    line = line.strip()
-                    if not line:
-                        continue
-                    try:
-                        row = json.loads(line)
-                    except json.JSONDecodeError as exc:
-                        raise ValueError(
-                            f"{results_path}:{line_number}: invalid JSON: {exc}"
-                        ) from exc
-                    if isinstance(row, dict) and isinstance(row.get("case_id"), str):
-                        existing_rows[row["case_id"]] = row
+            existing_rows = _load_rows(results_path)
         elif force:
             results_path.unlink()
         else:
@@ -270,11 +288,29 @@ def run_cases(
             )
 
     dataset_hash = dataset_sha256(dataset_path) if dataset_path else None
+    # JSON round trip, so a resumed run compares like with like
+    settings = json.loads(json.dumps(getattr(provider, "settings", None)))
+    if old_manifest is not None:
+        # Runs made before settings were recorded have nothing to compare
+        old_hash = old_manifest.get("dataset_sha256")
+        if old_hash and dataset_hash and old_hash != dataset_hash:
+            raise ValueError("cannot resume: the dataset changed since the existing run")
+        old_settings = old_manifest.get("settings")
+        if old_settings is not None and old_settings != settings:
+            changed = sorted(
+                key
+                for key in {*old_settings, *(settings or {})}
+                if old_settings.get(key) != (settings or {}).get(key)
+            )
+            raise ValueError(
+                f"cannot resume: the existing run used different settings ({', '.join(changed)})"
+            )
     created_at = _utc_now()
     manifest: dict[str, Any] = {
         "created_at": created_at,
         "provider": provider.name,
         "model": provider.model,
+        "settings": settings,
         "dataset": str(dataset_path) if dataset_path else None,
         "dataset_sha256": dataset_hash,
         "case_count": len(cases),
@@ -283,6 +319,8 @@ def run_cases(
     if resume and old_manifest is not None:
         manifest["created_at"] = old_manifest.get("created_at", created_at)
         manifest["resumed_at"] = _utc_now()
+        # Do not claim today's settings for rows from a run that never recorded any
+        manifest["settings"] = old_manifest.get("settings")
         if manifest["dataset"] is None:
             manifest["dataset"] = old_manifest.get("dataset")
             manifest["dataset_sha256"] = old_manifest.get("dataset_sha256")
@@ -347,9 +385,7 @@ def run_cases(
         if retrying_ids:
             for cid in retrying_ids:
                 existing_rows.pop(cid, None)
-            with results_path.open("w", encoding="utf-8") as handle:
-                for kept in existing_rows.values():
-                    handle.write(json.dumps(kept, ensure_ascii=False) + "\n")
+            _write_rows(results_path, existing_rows)
 
     by_id: dict[str, dict[str, Any]] = dict(existing_rows)
     todo = [case for case in cases if case.id not in existing_rows]

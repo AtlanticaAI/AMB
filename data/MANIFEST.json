@@ -1,9 +1,10 @@
 {
   "name": "AMB v0.1 (Public Split)",
-  "version": "0.1-public",
+  "version": "0.1.1-public",
   "frozen_at": "2026-11-21",
+  "checks_revised_at": "2026-12-22",
   "cases_file": "amb-v0.1-public.jsonl",
-  "sha256": "b179f228785e8313647e3e407755fe1d133ca7e351195197908ed72efc41f571",
+  "sha256": "c9915e5ee9d5b5d7aa0071d8478d448ba5143945222f9485165aa2469852afa0",
   "case_ids_sha256": "afa487983b0fa02fb2e924d4ddf9bfe203d360cb33559ece3d467b846659ebd1",
   "public_cases": 48,
   "private_hidden_cases": 12,
@@ -12,7 +13,16 @@
     "AMB-Darija": 40,
     "AMB-Tamazight": 8
   },
+  "review": {
+    "source_type": "ai_assisted",
+    "team_reviewed": 18,
+    "ai_reviewed": 30,
+    "native_reviewed": 0
+  },
   "license": "Apache-2.0",
   "maintainer": "Atlantica Team <contact@atlantica.ma>",
-  "note": "Evaluation only. Please do not include AMB cases in model training data. The 12-case hidden split is held out privately by Atlantica to preserve contamination-free leaderboard scoring."
+  "note": "Evaluation only. Please do not include AMB cases in model training data. The 12-case hidden split is held out privately by Atlantica to preserve contamination-free leaderboard scoring.",
+  "changes": [
+    "0.1.1: automatic checks of 8 cases accept more spellings, and cases reviewed only by an AI model are marked ai_reviewed. Prompts, references and rubrics are unchanged."
+  ]
 }

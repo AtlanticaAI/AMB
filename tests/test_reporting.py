@@ -123,6 +123,22 @@ class ReportingTests(unittest.TestCase):
             self.assertEqual(rows[0]["automatic_result"], "pass")
             self.assertEqual(rows[0]["human_score"], "")
 
+    def test_export_review_handles_unicode_line_separators(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dataset = Path(tmp) / "cases.jsonl"
+            dataset.write_text(json.dumps(case_row()) + "\n", encoding="utf-8")
+            answer = "salam\u2028labas\u0085"
+            run_dir = Path(tmp) / "run"
+            run_dir.mkdir()
+            (run_dir / "results.jsonl").write_text(
+                json.dumps({"case_id": "case-1", "output": answer}, ensure_ascii=False) + "\n",
+                encoding="utf-8",
+            )
+            out = Path(tmp) / "review.csv"
+            self.assertEqual(export_review(run_dir, out, dataset_path=dataset), 1)
+            with out.open(encoding="utf-8-sig", newline="") as handle:
+                self.assertEqual(next(csv.DictReader(handle))["model_output"], answer)
+
     def test_export_review_only_manual_jsonl(self):
         with tempfile.TemporaryDirectory() as tmp:
             dataset = Path(tmp) / "cases.jsonl"
