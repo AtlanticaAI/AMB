@@ -47,14 +47,18 @@ Task coverage spans translation, understanding, generation, culture, translitera
 
 Blind 0–100 evaluation on all 60 AMB v0.1 cases (higher is better):
 
-| Model | AMB Overall | AMB Tamazight | Language Match | Critical Errors |
-|---|---:|---:|---:|---:|
-| **Atlantica 1.0** (`26B-A4B`, LoRA + RAG, 3-run mean*) | **83.3** | **92.2** | **95.0%** | **0** |
-| Jais 3 MoVA (`36B-A4B`) | 69.4 | 15.0 | 79.2% | n/a |
-| Atlas-Chat (`9B`) | 53.1 | 15.0 | 86.7% | n/a |
-| Qwen 3.8 (`27B`) | 50.0 | 16.7 | 85.0% | n/a |
+| Model | Setup | AMB Overall | AMB Tamazight | Language Match | Critical Errors |
+|---|---|---:|---:|---:|---:|
+| Gemma 4 31B (`31.3B`) | No RAG, sweep judge | 87.2 | n/r† | 99.2% | 0 |
+| Gemma 4 26B (`25.8B`, base) | No RAG, sweep judge (same-judge + RAG: `84.6`) | 83.6 | n/r† | 98.3% | 0 |
+| **Atlantica 1.0** (`26B-A4B`) | LoRA + RAG, 3-run mean, direct judge* | **83.3** | **92.2‡** | **95.0%** | **0** |
+| Jais 3 MoVA (`36B-A4B`) | No RAG, sweep judge | 69.4 | 15.0 | 79.2% | 0 |
+| Atlas-Chat (`9B`) | No RAG, sweep judge | 53.1 | 15.0 | 86.7% | 1 |
+| Qwen 3.8 (`27B`) | No RAG, sweep judge | 50.0 | 16.7 | 85.0% | 1 |
 
-*\*Atlantica 1.0 3-run confirmation used our stricter direct judge (~7 points stricter than the sweep judge on identical outputs). See [atlantica.ma/models](https://atlantica.ma/models#benchmarks) for full LLM + Speech benchmark charts.*
+*\*Atlantica 1.0 3-run confirmation used our stricter direct judge (~7 points stricter than the sweep judge on identical outputs) with Moroccan RAG enabled, whereas baseline sweep rows ran without RAG under the sweep judge. On same-judge + RAG head-to-head, base Gemma 4 26B scored `84.6` vs. Atlantica 1.0 `83.3` on AMB Overall, while Atlantica 1.0 gained `+8.4` on Moroccan Religion QA, `+3.4` on Moroccan Facts QA, `+14.1` on 6-language matrix match, and `+11.0` on Sovereign Red-Team.*
+*†Tamazight subscore was not split out separately in the no-RAG sweep table; see [atlantica.ma/models](https://atlantica.ma/models#benchmarks) for Tamazight-99 F1 (`23.5` Atlantica 1.0 vs. `11.3` Gemma 4 26B) and full LLM + Speech charts.*
+*‡8 of the 10 AMB Tamazight prompts overlap with passages in Atlantica's RAG knowledge base, so treat the `92.2` Tamazight subscore as retrieval-assisted rather than closed-book.*
 
 ---
 
@@ -151,12 +155,15 @@ python3 -m atlantica_amb review export runs/my-model \
 
 ## Scoring philosophy
 
+Of the 48 public cases, **14** are scored solely by automatic checks, **18** combine automatic checks with a human-review rubric, and **16** are rubric-only (34 cases total require manual or rubric adjudication when automatic checks pass).
+
 Automatic checks (`must_include`, `must_not_include`, `regex`, `min_similarity`, non-empty output) catch clear objective failures and accept the spelling variants we know of, such as `هادا` / `هدا` or `aghrum` / `aghrom`. Darija and Tamazight have no single spelling, so a valid answer can still fail: check failures by hand, and send us variants we missed. Open-ended cultural, generative, and safety cases carry explicit **rubrics** and are flagged `MANUAL` for native speaker or blind rubric adjudication.
 
 ---
 
 ## Related open-source tools by Atlantica
 
+- [`AtlanticaAI/CLI`](https://github.com/AtlanticaAI/CLI): Official `@atlantica/cli` command-line tool for Atlantica Chat, Speech, Batches, and offline Tifinagh conversion.
 - [`AtlanticaAI/Tifinagh`](https://github.com/AtlanticaAI/Tifinagh): Deterministic 3-script Moroccan Tamazight converter (IRCAM Neo-Tifinagh, Latin, Arabic) for Python & TypeScript.
 - [Atlantica Platform & API](https://atlantica.ma): Sovereign Moroccan chat & speech API (Darija, Tamazight, Arabic, French) with Zero Data Retention.
 
