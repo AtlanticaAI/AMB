@@ -19,7 +19,7 @@ from typing import Any, Protocol
 from .schema import EvalCase
 
 
-DEFAULT_USER_AGENT = "atlantica-amb/0.1 (+https://atlantica.ma)"
+DEFAULT_USER_AGENT = "atlantica-amb/0.1.1 (+https://atlantica.ma)"
 _RETRYABLE_HTTP_STATUSES = frozenset({429, 502, 503, 504})
 _MAX_RETRY_AFTER_SECONDS = 120.0
 
@@ -73,8 +73,9 @@ class Provider(Protocol):
 class MockProvider:
     """Offline provider for smoke tests.
 
-    It returns the reference answer when one exists. That makes pipeline tests
-    predictable without pretending to measure model quality.
+    It returns the reference answer when one exists, or includes required
+    `must_include` tokens for reference-less rubric cases so offline pipeline
+    smoke runs stay green without pretending to measure model quality.
     """
 
     name = "mock"
@@ -87,7 +88,14 @@ class MockProvider:
     def complete(self, case: EvalCase) -> str:
         if case.reference:
             return case.reference
-        return f"[mock output for {case.id}] {case.prompt}"
+        required: list[str] = []
+        for item in case.checks.must_include:
+            if isinstance(item, str):
+                required.append(item.split("|")[0])
+            elif item:
+                required.append(str(item[0]))
+        suffix = f" ({' '.join(required)})" if required else ""
+        return f"[mock output for {case.id}] {case.prompt}{suffix}"
 
 
 class FixedProvider:
