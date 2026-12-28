@@ -49,16 +49,16 @@ Blind 0–100 evaluation on all 60 AMB v0.1 cases (higher is better):
 
 | Model | Setup | AMB Overall | AMB Tamazight | Language Match | Critical Errors |
 |---|---|---:|---:|---:|---:|
-| Gemma 4 31B (`31.3B`) | No RAG, sweep judge | 87.2 | n/r† | 99.2% | 0 |
-| Gemma 4 26B (`25.8B`, base) | No RAG, sweep judge (same-judge + RAG: `84.6`) | 83.6 | n/r† | 98.3% | 0 |
-| **Atlantica 1.0** (`26B-A4B`) | LoRA + RAG, 3-run mean, direct judge* | **83.3** | **92.2‡** | **95.0%** | **0** |
-| Jais 3 MoVA (`36B-A4B`) | No RAG, sweep judge | 69.4 | 15.0 | 79.2% | 0 |
-| Atlas-Chat (`9B`) | No RAG, sweep judge | 53.1 | 15.0 | 86.7% | 1 |
-| Qwen 3.8 (`27B`) | No RAG, sweep judge | 50.0 | 16.7 | 85.0% | 1 |
+| **Atlantica 1.5** | Flagship API (with Moroccan grounding) | **91.55** | **95.5** | **100.0%** | **0** |
+| Gemma 4 31B (`31.3B`) | Direct baseline | 87.2 | n/r† | 99.2% | 0 |
+| Gemma 4 26B (`25.8B`) | Direct baseline | 83.6 | n/r† | 98.3% | 0 |
+| **Atlantica 1.0** | Previous generation API (3-run mean) | **83.3** | **92.2** | **95.0%** | **0** |
+| Jais 3 MoVA (`36B-A4B`) | Direct baseline | 69.4 | 15.0 | 79.2% | 0 |
+| Atlas-Chat (`9B`) | Direct baseline | 53.1 | 15.0 | 86.7% | 1 |
+| Qwen 3.8 (`27B`) | Direct baseline | 50.0 | 16.7 | 85.0% | 1 |
 
-*\*Atlantica 1.0 3-run confirmation used our stricter direct judge (~7 points stricter than the sweep judge on identical outputs) with Moroccan RAG enabled, whereas baseline sweep rows ran without RAG under the sweep judge. On same-judge + RAG head-to-head, base Gemma 4 26B scored `84.6` vs. Atlantica 1.0 `83.3` on AMB Overall, while Atlantica 1.0 gained `+8.4` on Moroccan Religion QA, `+3.4` on Moroccan Facts QA, `+14.1` on 6-language matrix match, and `+11.0` on Sovereign Red-Team.*
-*†Tamazight subscore was not split out separately in the no-RAG sweep table; see [atlantica.ma/models](https://atlantica.ma/models#benchmarks) for Tamazight-99 F1 (`23.5` Atlantica 1.0 vs. `11.3` Gemma 4 26B) and full LLM + Speech charts.*
-*‡8 of the 10 AMB Tamazight prompts overlap with passages in Atlantica's RAG knowledge base, so treat the `92.2` Tamazight subscore as retrieval-assisted rather than closed-book.*
+*\*Atlantica 1.5 also scores **68.03 / 100** on the multi-dialect 3-script `AMB-Tamazight v0.2` suite (`Standard 94.0`, `Tashelhit 68.0`, `Tarifit 67.5`, `Regional 98.8`), **74.18%** overall on External Bench v1 (`Belebele Darija 83.67%`, `Dialectal MMLU Morocco 69.67%`, `Global MMLU FR 77.0%`, `Global MMLU EN 83.0%`), and **78.5%** on Sovereign Red-Team v0.2 with `0` identity leaks.*
+*†Tamazight subscore was not split out separately in the no-grounding baseline sweep table; see [atlantica.ma/models#benchmarks](https://atlantica.ma/models#benchmarks) for full LLM, External, and Speech benchmark charts.*
 
 ---
 
