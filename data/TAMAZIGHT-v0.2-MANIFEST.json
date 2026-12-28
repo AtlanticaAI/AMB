@@ -2,7 +2,7 @@
   "name": "AMB-Tamazight v0.2 (Multi-Dialect, 3-Script Public Suite)",
   "version": "0.2.0-public",
   "cases_file": "amb-tamazight-v0.2-public.jsonl",
-  "sha256": "b4c7efb0d77f8b07e16d6a401ba8dd682dc82250a474827810777100ee097d3e",
+  "sha256": "d07b47460dfee0d1a09b7eeec20729368aae6b07cff8f27987bfe79c76ed0da4",
   "case_ids_sha256": "0ce383fc57d06e8c0185054e2f36179d380f98eb6e87aca02c951dc42e0c28bd",
   "total_cases": 36,
   "by_variety": {
