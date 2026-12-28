@@ -108,6 +108,71 @@ class ScoringTests(unittest.TestCase):
         self.assertFalse(score.passed)
         self.assertIn("empty output", score.reasons)
 
+    def test_require_scripts_enforces_arabic_latin_tifinagh(self):
+        case = make_case(
+            language="tamazight",
+            script="mixed",
+            reference="أزول / azul / ⴰⵣⵓⵍ",
+            checks={
+                "require_scripts": ["arabic", "latin", "tifinagh"],
+                "must_include": ["azul"],
+                "tamazight_tolerant": True,
+            },
+        )
+        ok_score = score_case(case, "أزول (azul) — ⴰⵣⵓⵍ")
+        self.assertTrue(ok_score.passed)
+        self.assertTrue(ok_score.checks["require_script:arabic"])
+        self.assertTrue(ok_score.checks["require_script:latin"])
+        self.assertTrue(ok_score.checks["require_script:tifinagh"])
+
+        missing_arabic = score_case(case, "azul — ⴰⵣⵓⵍ")
+        self.assertFalse(missing_arabic.passed)
+        self.assertFalse(missing_arabic.checks["require_script:arabic"])
+
+    def test_forbid_scripts_rejects_disallowed_script(self):
+        case = make_case(
+            language="tamazight",
+            script="latin",
+            reference="mamec tellid",
+            checks={
+                "require_scripts": ["latin"],
+                "forbid_scripts": ["tifinagh"],
+                "must_include": ["mamec"],
+                "tamazight_tolerant": True,
+            },
+        )
+        self.assertTrue(score_case(case, "Mamech tellid?").passed)
+        self.assertFalse(score_case(case, "Mamech tellid? ⵎⴰⵎⵛ ⵜⵍⵍⵉⴷ").passed)
+
+    def test_tamazight_tolerant_matches_everyday_spelling_variants(self):
+        case = make_case(
+            language="tamazight",
+            script="latin",
+            variety="tachelhit",
+            reference="riɣ aman",
+            checks={
+                "must_include": ["riɣ", "aman"],
+                "tamazight_tolerant": True,
+            },
+        )
+        self.assertTrue(score_case(case, "Righ aman 3afak.").passed)
+        self.assertFalse(score_case(case, "Xsegh lqahwa.").passed)
+
+    def test_tamazight_tolerant_matches_arabic_script_variants(self):
+        case = make_case(
+            language="tamazight",
+            script="arabic",
+            variety="standard_amazigh",
+            reference="أرگاز",
+            checks={
+                "require_scripts": ["arabic"],
+                "must_include": ["أرگاز"],
+                "tamazight_tolerant": True,
+            },
+        )
+        self.assertTrue(score_case(case, "ارڭاز").passed)
+        self.assertTrue(score_case(case, "أركاز").passed)
+
 
 if __name__ == "__main__":
     unittest.main()

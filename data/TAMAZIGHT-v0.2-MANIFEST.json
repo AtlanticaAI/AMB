@@ -1,0 +1,40 @@
+{
+  "name": "AMB-Tamazight v0.2 (Multi-Dialect, 3-Script Public Suite)",
+  "version": "0.2.0-public",
+  "cases_file": "amb-tamazight-v0.2-public.jsonl",
+  "sha256": "b4c7efb0d77f8b07e16d6a401ba8dd682dc82250a474827810777100ee097d3e",
+  "case_ids_sha256": "0ce383fc57d06e8c0185054e2f36179d380f98eb6e87aca02c951dc42e0c28bd",
+  "total_cases": 36,
+  "by_variety": {
+    "tachelhit": 10,
+    "tarifit": 10,
+    "central_atlas": 5,
+    "standard_amazigh": 11
+  },
+  "by_script": {
+    "latin": 13,
+    "arabic": 11,
+    "mixed": 7,
+    "tifinagh": 5
+  },
+  "by_task": {
+    "understanding": 15,
+    "translation": 9,
+    "generation": 2,
+    "transliteration": 5,
+    "regional": 5
+  },
+  "sources": [
+    "Peace Corps/Morocco, Learning TashlHeet (2011) [Public Domain]",
+    "Tarifit-Catalan-Spanish Corpus for Public Services (TCSPS, jamalinu) [CC BY 4.0]",
+    "NLLB-Seed Standard/Central Atlas Moroccan Tamazight [CC BY-SA 4.0]",
+    "IRCAM Standard Moroccan Amazigh core vocabulary [CC BY 4.0]"
+  ],
+  "review": {
+    "source_type": "open_dataset",
+    "native_reviewed": 0,
+    "status": "draft_pending_native_review"
+  },
+  "license": "Apache-2.0 (suite harness & metadata); source texts retain their respective open licenses (Public Domain / CC BY 4.0 / CC BY-SA 4.0)",
+  "note": "Evaluation only. Never include AMB cases in model training data."
+}
