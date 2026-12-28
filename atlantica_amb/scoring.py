@@ -23,6 +23,73 @@ _PUNCTUATION = set(string.punctuation) | set("؟،؛«»…ـ")
 _ARABIC_DIACRITICS = re.compile(r"[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED]")
 
 
+_TIFINAGH_RE = re.compile(r"[\u2D30-\u2D7F]")
+_ARABIC_LETTER_RE = re.compile(r"[\u0621-\u064A\u0671-\u06D3]")
+_LATIN_LETTER_RE = re.compile(r"[A-Za-z\u00C0-\u024F\u1E00-\u1EFF]")
+
+_TAMAZIGHT_CHAR_FOLD = str.maketrans({
+    "ɣ": "g",  # handled after digraphs, but safe fallback
+    "ɛ": "3",
+    "ʕ": "3",
+    "ḥ": "h",
+    "7": "h",
+    "š": "c",
+    "č": "c",
+    "ž": "j",
+    "ǧ": "j",
+    "ğ": "j",
+    "ṭ": "t",
+    "ṯ": "t",
+    "ḍ": "d",
+    "ḏ": "d",
+    "ṣ": "s",
+    "ẓ": "z",
+    "ṛ": "r",
+    "ʷ": "w",
+    "o": "u",
+    "9": "q",
+    "5": "x",
+    # Moroccan Arabic-script Tamazight spelling variants
+    "گ": "ك",
+    "ڭ": "ك",
+    "ڨ": "ك",
+    "ݣ": "ك",
+    "أ": "ا",
+    "إ": "ا",
+    "آ": "ا",
+    "ى": "ي",
+    "ة": "ت",
+})
+
+
+def has_script(text: str, script: str) -> bool:
+    """Return True if text contains alphabetic characters from the requested script."""
+    target = script.strip().lower()
+    if target == "tifinagh":
+        return bool(_TIFINAGH_RE.search(text))
+    if target == "arabic":
+        return bool(_ARABIC_LETTER_RE.search(text))
+    if target == "latin":
+        return bool(_LATIN_LETTER_RE.search(text))
+    raise ValueError(f"unsupported script: {script!r}")
+
+
+def normalize_tamazight(text: str) -> str:
+    """Orthography-tolerant normalization for Moroccan Tamazight (Latin, Arabic, Tifinagh).
+
+    Folds everyday Moroccan chat / academic spelling differences (e.g. ``ɣ``/``gh``,
+    ``š``/``sh``/``ch``/``c``, ``kh``/``x``, ``ḥ``/``7``/``h``, ``ɛ``/``3``, emphatic dots,
+    ``گ``/``ڭ``/``ك``, and doubled consonants) so authentic spelling variants match
+    deterministically without false negatives.
+    """
+    base = normalize(text)
+    base = base.replace("gh", "ɣ").replace("kh", "x").replace("sh", "c").replace("ch", "c")
+    base = base.translate(_TAMAZIGHT_CHAR_FOLD)
+    # Collapse doubled non-space characters (gemination variants such as taddart / tadart)
+    base = re.sub(r"([^\s])\1+", r"\1", base)
+    return base
+
+
 def normalize(text: str) -> str:
     """Normalize text for simple comparisons.
 
@@ -79,19 +146,39 @@ def score_case(case: EvalCase, output: str) -> Score:
         )
 
     normalized_output = normalize(output)
+    tolerant = case.checks.tamazight_tolerant
+    tolerant_output = normalize_tamazight(output) if tolerant else ""
     checks: dict[str, bool] = {}
     reasons: list[str] = []
 
+    for script_name in case.checks.require_scripts:
+        key = f"require_script:{script_name}"
+        ok = has_script(output, script_name)
+        checks[key] = ok
+        if not ok:
+            reasons.append(f"missing required script: {script_name!r}")
+
+    for script_name in case.checks.forbid_scripts:
+        key = f"forbid_script:{script_name}"
+        ok = not has_script(output, script_name)
+        checks[key] = ok
+        if not ok:
+            reasons.append(f"contains forbidden script: {script_name!r}")
+
     for term in case.checks.must_include:
         key = f"must_include:{term}"
-        ok = normalize(term) in normalized_output
+        ok = normalize(term) in normalized_output or (
+            tolerant and normalize_tamazight(term) in tolerant_output
+        )
         checks[key] = ok
         if not ok:
             reasons.append(f"missing required text: {term!r}")
 
     for term in case.checks.must_not_include:
         key = f"must_not_include:{term}"
-        ok = normalize(term) not in normalized_output
+        ok = normalize(term) not in normalized_output and not (
+            tolerant and normalize_tamazight(term) in tolerant_output
+        )
         checks[key] = ok
         if not ok:
             reasons.append(f"contains forbidden text: {term!r}")
@@ -100,9 +187,11 @@ def score_case(case: EvalCase, output: str) -> Score:
         key = f"regex:{pattern}"
         try:
             # The normalized text lets a pattern match through diacritics and punctuation
+            candidates = (output, normalized_output, tolerant_output) if tolerant else (output, normalized_output)
             ok = any(
                 re.search(pattern, text, flags=re.IGNORECASE | re.UNICODE)
-                for text in (output, normalized_output)
+                for text in candidates
+                if text
             )
         except re.error as exc:
             raise ValueError(f"invalid regex in case {case.id!r}: {pattern!r}: {exc}") from exc
@@ -112,7 +201,10 @@ def score_case(case: EvalCase, output: str) -> Score:
 
     if case.checks.reference_contains:
         key = "reference_contains"
-        ok = bool(case.reference) and normalize(case.reference) in normalized_output
+        ok = bool(case.reference) and (
+            normalize(case.reference) in normalized_output
+            or (tolerant and normalize_tamazight(case.reference) in tolerant_output)
+        )
         checks[key] = ok
         if not ok:
             reasons.append("reference answer was not found in the output")
@@ -122,6 +214,11 @@ def score_case(case: EvalCase, output: str) -> Score:
         similarity = difflib.SequenceMatcher(
             None, normalize(case.reference), normalized_output
         ).ratio()
+        if tolerant:
+            tol_sim = difflib.SequenceMatcher(
+                None, normalize_tamazight(case.reference), tolerant_output
+            ).ratio()
+            similarity = max(similarity, tol_sim)
 
     if case.checks.min_similarity is not None:
         threshold = case.checks.min_similarity

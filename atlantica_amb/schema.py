@@ -116,6 +116,24 @@ def _optional_str(value: Any, field_name: str, case_id: str) -> str | None:
     return value
 
 
+_CHECKABLE_SCRIPTS = frozenset({"tifinagh", "latin", "arabic"})
+
+
+def _as_script_list(value: Any, field_name: str, case_id: str) -> list[str]:
+    items = _as_str_list(value, field_name, case_id)
+    cleaned: list[str] = []
+    for item in items:
+        s = item.strip().lower()
+        if s not in _CHECKABLE_SCRIPTS:
+            allowed = ", ".join(sorted(_CHECKABLE_SCRIPTS))
+            raise ValidationError(
+                f"case {case_id!r}: {field_name} entries must be one of: {allowed}"
+            )
+        if s not in cleaned:
+            cleaned.append(s)
+    return cleaned
+
+
 @dataclass
 class Checks:
     """Automatic, deterministic checks applied to a model answer."""
@@ -125,6 +143,9 @@ class Checks:
     regex: list[str] = field(default_factory=list)
     reference_contains: bool = False
     min_similarity: float | None = None
+    require_scripts: list[str] = field(default_factory=list)
+    forbid_scripts: list[str] = field(default_factory=list)
+    tamazight_tolerant: bool = False
 
     @classmethod
     def from_dict(cls, raw: Any, case_id: str = "<unknown>") -> "Checks":
@@ -153,6 +174,24 @@ class Checks:
                 f"case {case_id!r}: checks.reference_contains must be a boolean"
             )
 
+        tamazight_tolerant = raw.get("tamazight_tolerant", False)
+        if not isinstance(tamazight_tolerant, bool):
+            raise ValidationError(
+                f"case {case_id!r}: checks.tamazight_tolerant must be a boolean"
+            )
+
+        require_scripts = _as_script_list(
+            raw.get("require_scripts"), "checks.require_scripts", case_id
+        )
+        forbid_scripts = _as_script_list(
+            raw.get("forbid_scripts"), "checks.forbid_scripts", case_id
+        )
+        overlap = set(require_scripts) & set(forbid_scripts)
+        if overlap:
+            raise ValidationError(
+                f"case {case_id!r}: scripts cannot be both required and forbidden: {sorted(overlap)}"
+            )
+
         return cls(
             must_include=_as_str_list(
                 raw.get("must_include"), "checks.must_include", case_id
@@ -163,16 +202,26 @@ class Checks:
             regex=_as_str_list(raw.get("regex"), "checks.regex", case_id),
             reference_contains=reference_contains,
             min_similarity=min_similarity,
+            require_scripts=require_scripts,
+            forbid_scripts=forbid_scripts,
+            tamazight_tolerant=tamazight_tolerant,
         )
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "must_include": list(self.must_include),
             "must_not_include": list(self.must_not_include),
             "regex": list(self.regex),
             "reference_contains": self.reference_contains,
             "min_similarity": self.min_similarity,
         }
+        if self.require_scripts:
+            out["require_scripts"] = list(self.require_scripts)
+        if self.forbid_scripts:
+            out["forbid_scripts"] = list(self.forbid_scripts)
+        if self.tamazight_tolerant:
+            out["tamazight_tolerant"] = True
+        return out
 
     def has_automatic_check(self) -> bool:
         return bool(
@@ -181,6 +230,8 @@ class Checks:
             or self.regex
             or self.reference_contains
             or self.min_similarity is not None
+            or self.require_scripts
+            or self.forbid_scripts
         )
 
 
