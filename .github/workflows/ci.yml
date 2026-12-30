@@ -3,8 +3,16 @@ name: CI
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - '**.md'
   pull_request:
     branches: [main]
+    paths-ignore:
+      - '**.md'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -12,6 +20,7 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     strategy:
       matrix:
         python-version: ["3.10", "3.11", "3.12"]
@@ -24,6 +33,8 @@ jobs:
         run: python -m unittest discover -s tests -v
       - name: Validate public AMB v0.1 dataset
         run: python -m atlantica_amb validate data/amb-v0.1-public.jsonl
+      - name: Validate public AMB-Tamazight v0.2 dataset
+        run: python -m atlantica_amb validate data/amb-tamazight-v0.2-public.jsonl
       - name: Mock pipeline smoke test
         run: |
           python -m atlantica_amb run data/amb-v0.1-public.jsonl --provider mock --out /tmp/amb-mock
@@ -31,6 +42,7 @@ jobs:
 
   secret-scan:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:

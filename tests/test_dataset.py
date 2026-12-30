@@ -151,6 +151,15 @@ class PublicDatasetTests(unittest.TestCase):
         self.assertIn("30 cases were reviewed only by an AI model", out.getvalue())
         self.assertIn("48 cases have no recorded native-speaker review", out.getvalue())
 
+    def test_tamazight_v02_manifest_is_verified(self):
+        tamazight_public = PUBLIC.parent / "amb-tamazight-v0.2-public.jsonl"
+        self.assertEqual(check_manifest(tamazight_public), "0.2.0-public")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(main(["validate", str(tamazight_public)]), 0)
+        self.assertIn("sha256 matches", out.getvalue())
+        self.assertIn("0.2.0-public", out.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

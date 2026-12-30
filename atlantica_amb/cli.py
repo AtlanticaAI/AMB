@@ -13,7 +13,7 @@ from .dataset import DatasetError, check_manifest, filter_cases, load_cases
 from .model_config import load_model_configs
 from .providers import MockProvider, OpenAICompatibleProvider, Provider
 from .reporting import compare_markdown, export_review, load_run_summary
-from .runner import run_cases
+from .runner import rescore_run, run_cases
 from .schema import Language, Split, Task
 
 
@@ -248,18 +248,23 @@ def _cmd_run(args: argparse.Namespace) -> int:
         f"model={provider.model!r}"
     )
 
-    summary = run_cases(
-        cases,
-        provider,
-        out_dir,
-        dataset_path=args.dataset,
-        resume=resume,
-        retry_errors=args.retry_errors,
-        force=args.force,
-        progress=_progress,
-        concurrency=args.concurrency,
-        provider_factory=(lambda: _make_provider(args)) if args.concurrency > 1 else None,
-    )
+    try:
+        summary = run_cases(
+            cases,
+            provider,
+            out_dir,
+            dataset_path=args.dataset,
+            resume=resume,
+            retry_errors=args.retry_errors,
+            force=args.force,
+            progress=_progress,
+            concurrency=args.concurrency,
+            provider_factory=(lambda: _make_provider(args)) if args.concurrency > 1 else None,
+        )
+    finally:
+        close_fn = getattr(provider, "close", None)
+        if callable(close_fn):
+            close_fn()
 
     print()
     print(f"Run complete: {summary['total']} case(s)")
@@ -331,6 +336,28 @@ def _cmd_review_export(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_rescore(args: argparse.Namespace) -> int:
+    summary = rescore_run(
+        args.run,
+        dataset_path=args.dataset,
+        out_dir=args.out,
+    )
+    out_dir = Path(args.out) if args.out else Path(args.run)
+    print(
+        f"Rescored {summary.get('rescored_cases', 0)} case(s) "
+        f"({summary['total']} total)"
+    )
+    print(f"  pass:          {summary['pass']}")
+    print(f"  fail:          {summary['fail']}")
+    print(f"  manual review: {summary['manual']}")
+    print(f"  errors:        {summary['error']}")
+    if summary["pass_rate"] is not None:
+        print(f"  automatic pass rate: {summary['pass_rate']:.1%}")
+    print(f"  results: {summary['results_path']}")
+    print(f"  summary: {out_dir / 'summary.json'}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="amb",
@@ -369,6 +396,18 @@ def build_parser() -> argparse.ArgumentParser:
     )
     compare.add_argument("--title")
     compare.set_defaults(func=_cmd_compare)
+
+    rescore = subparsers.add_parser(
+        "rescore",
+        help="re-score saved outputs without re-querying providers",
+    )
+    rescore.add_argument("run", help="existing run directory containing results.jsonl")
+    rescore.add_argument("--dataset", help="override the dataset path")
+    rescore.add_argument(
+        "--out",
+        help="write rescored outputs to a new directory instead of updating in place",
+    )
+    rescore.set_defaults(func=_cmd_rescore)
 
     review = subparsers.add_parser("review", help="review workflow")
     review_sub = review.add_subparsers(dest="review_command", required=True)

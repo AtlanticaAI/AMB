@@ -173,6 +173,58 @@ class ScoringTests(unittest.TestCase):
         self.assertTrue(score_case(case, "ارڭاز").passed)
         self.assertTrue(score_case(case, "أركاز").passed)
 
+    def test_tatweel_does_not_split_words(self):
+        self.assertEqual(normalize("ســـلام"), "سلام")
+        self.assertEqual(normalize("بغــــيت"), "بغيت")
+        score = score_case(make_case(), "بغــــيت نمشي للدار.")
+        self.assertTrue(score.checks["must_include:بغيت"])
+
+    def test_has_script_recognizes_moroccan_arabic_and_ipa_latin(self):
+        from atlantica_amb.scoring import has_script
+
+        self.assertTrue(has_script("ݣ", "arabic"))
+        self.assertTrue(has_script("ɣ", "latin"))
+        self.assertTrue(has_script("ɛ", "latin"))
+        self.assertTrue(has_script("ʕ", "latin"))
+        self.assertFalse(has_script("ݣ", "latin"))
+        self.assertFalse(has_script("ɣ", "arabic"))
+
+    def test_normalize_tamazight_preserves_gh_vs_g_and_numbers(self):
+        from atlantica_amb.scoring import normalize_tamazight
+
+        self.assertEqual(normalize_tamazight("gh"), normalize_tamazight("ɣ"))
+        self.assertNotEqual(normalize_tamazight("gh"), normalize_tamazight("g"))
+        self.assertEqual(normalize_tamazight("1912"), "1912")
+        self.assertEqual(normalize_tamazight("2000"), "2000")
+        self.assertEqual(normalize_tamazight("7na"), "hna")
+        self.assertEqual(normalize_tamazight("ta9raft"), "taqraft")
+        self.assertEqual(normalize_tamazight("5oya"), "xuya")
+
+    def test_term_matching_is_word_anchored(self):
+        case_include = make_case(
+            language="darija",
+            script="latin",
+            reference="no",
+            checks={"must_include": ["no"]},
+        )
+        self.assertFalse(score_case(case_include, "I know the answer").passed)
+        self.assertTrue(score_case(case_include, "No, I do not agree").passed)
+
+        case_forbid = make_case(
+            language="darija",
+            script="latin",
+            reference="award",
+            checks={"must_include": ["award"], "must_not_include": ["war"]},
+        )
+        self.assertTrue(score_case(case_forbid, "She won the award").passed)
+        self.assertFalse(score_case(case_forbid, "She won the war award").passed)
+
+        # Morphology still allowed on must_include (Arabic proclitics & English inflections)
+        case_morph = make_case(
+            checks={"must_include": ["دار"]},
+        )
+        self.assertTrue(score_case(case_morph, "والدار كبيرة").checks["must_include:دار"])
+
 
 if __name__ == "__main__":
     unittest.main()
