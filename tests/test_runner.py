@@ -313,27 +313,65 @@ class ResumeSafetyTests(unittest.TestCase):
                 run_cases(make_cases(), provider(temperature=0.7), tmp, resume=True)
 
 
+class _FakeHTTPResponse:
+    def __init__(
+        self,
+        status: int = 200,
+        body: bytes | str = b"",
+        headers: dict[str, str] | None = None,
+        will_close: bool = False,
+    ) -> None:
+        self.status = status
+        self._body = body.encode("utf-8") if isinstance(body, str) else body
+        self._headers = {k.lower(): v for k, v in (headers or {}).items()}
+        self.will_close = will_close
+
+    def read(self) -> bytes:
+        return self._body
+
+    def getheader(self, name: str, default: str | None = None) -> str | None:
+        return self._headers.get(name.lower(), default)
+
+
 class RetryTests(unittest.TestCase):
-    def _complete(self, *failures):
-        """Fail once with each error, then answer; return the answer and the waits."""
-        import io
+    def _complete(self, *events, random_val: float = 1.0):
+        """Run provider.complete() against scripted HTTP events; return answer and sleeps."""
         from unittest import mock
 
         from atlantica_amb.providers import OpenAICompatibleProvider
 
-        body = io.BytesIO(json.dumps({"choices": [{"message": {"content": "salam"}}]}).encode())
+        ok_resp = _FakeHTTPResponse(
+            200, json.dumps({"choices": [{"message": {"content": "salam"}}]})
+        )
+        queue = list(events) + [ok_resp]
+
+        class _FakeConn:
+            def __init__(self, host, port=None, timeout=None):
+                self.closed = False
+
+            def request(self, method, target, body=None, headers=None):
+                item = queue.pop(0)
+                if isinstance(item, BaseException):
+                    raise item
+                self._next_resp = item
+
+            def getresponse(self):
+                return self._next_resp
+
+            def close(self):
+                self.closed = True
+
         with (
-            mock.patch("urllib.request.urlopen", side_effect=[*failures, body]),
+            mock.patch("atlantica_amb.providers.http.client.HTTPConnection", _FakeConn),
+            mock.patch("atlantica_amb.providers.random.random", return_value=random_val),
             mock.patch("atlantica_amb.providers.time.sleep") as sleep,
         ):
             answer = OpenAICompatibleProvider(model="m", base_url="http://x/v1").complete(make_cases()[0])
         return answer, [call.args[0] for call in sleep.call_args_list]
 
-    def _http_error(self, retry_after):
-        import io
-        import urllib.error
-
-        return urllib.error.HTTPError("http://x", 429, "slow down", {"Retry-After": retry_after}, io.BytesIO(b""))
+    def _http_error(self, retry_after: str | None = None, status: int = 429):
+        headers = {"Retry-After": retry_after} if retry_after is not None else {}
+        return _FakeHTTPResponse(status, "slow down", headers=headers)
 
     def test_retry_after_is_honoured_and_capped(self):
         self.assertEqual(self._complete(self._http_error("7")), ("salam", [7.0]))
@@ -348,18 +386,26 @@ class RetryTests(unittest.TestCase):
         _, waits = self._complete(self._http_error(when))
         self.assertTrue(25 < waits[0] <= 30, waits)
 
+    def test_retry_backoff_applies_equal_jitter(self):
+        # random() == 0.0 -> 0.5 * base; random() == 1.0 -> 1.0 * base
+        _, low = self._complete(self._http_error(), self._http_error(), random_val=0.0)
+        _, high = self._complete(self._http_error(), self._http_error(), random_val=1.0)
+        self.assertEqual(low, [0.5, 1.0])
+        self.assertEqual(high, [1.0, 2.0])
+
     def test_timeouts_are_retried_but_a_refused_connection_is_not(self):
-        import urllib.error
+        import http.client
 
         from atlantica_amb.providers import ProviderError
 
         self.assertEqual(
-            self._complete(TimeoutError(), urllib.error.URLError(TimeoutError())), ("salam", [1.0, 2.0])
+            self._complete(TimeoutError(), http.client.RemoteDisconnected("closed")),
+            ("salam", [1.0, 2.0]),
         )
         with self.assertRaisesRegex(ProviderError, "timed out"):
             self._complete(TimeoutError(), TimeoutError(), TimeoutError())
         with self.assertRaisesRegex(ProviderError, "could not reach"):
-            self._complete(urllib.error.URLError(ConnectionRefusedError("refused")))
+            self._complete(ConnectionRefusedError("refused"))
 
 
 class ReasoningAndExtraBodyTests(unittest.TestCase):
@@ -385,38 +431,40 @@ class ReasoningAndExtraBodyTests(unittest.TestCase):
         sent = {}
         headers = {}
 
-        class _Resp:
-            def __enter__(self):
-                return self
+        class _CaptureConn:
+            def __init__(self, host, port=None, timeout=None):
+                pass
 
-            def __exit__(self, *a):
-                return False
+            def request(self, method, target, body=None, headers=None):
+                sent.update(_json.loads(body.decode()))
+                if headers:
+                    headers_out.update(headers)
 
-            def read(self):
-                return _json.dumps({"choices": [{"message": {"content": None}}]}).encode()
+            def getresponse(self):
+                return _FakeHTTPResponse(
+                    200, _json.dumps({"choices": [{"message": {"content": None}}]})
+                )
 
-        def fake_urlopen(request, timeout):
-            sent.update(_json.loads(request.data.decode()))
-            headers.update(dict(request.header_items()))
-            return _Resp()
+            def close(self):
+                pass
 
+        headers_out = headers
         provider = OpenAICompatibleProvider(
             model="m", base_url="http://x/v1", max_tokens=5,
             extra_body={"chat_template_kwargs": {"enable_thinking": False}, "max_tokens": 999},
         )
         case = EvalCase.from_dict({"id": "c1", "task": "translation", "language": "darija",
                                    "prompt": "p", "reference": "r"})
-        with mock.patch("urllib.request.urlopen", fake_urlopen):
+        with mock.patch("atlantica_amb.providers.http.client.HTTPConnection", _CaptureConn):
             out = provider.complete(case)
         self.assertEqual(out, "")
         self.assertEqual(sent["chat_template_kwargs"], {"enable_thinking": False})
         self.assertEqual(sent["max_tokens"], 5)
-        self.assertEqual(headers.get("User-agent"), DEFAULT_USER_AGENT)
+        self.assertEqual(headers.get("User-Agent"), DEFAULT_USER_AGENT)
+        self.assertEqual(headers.get("Connection"), "keep-alive")
 
     def test_retries_on_transient_429_and_503(self) -> None:
-        import io
         import json as _json
-        import urllib.error
         from unittest import mock
 
         from atlantica_amb.providers import OpenAICompatibleProvider, ProviderError
@@ -432,36 +480,34 @@ class ReasoningAndExtraBodyTests(unittest.TestCase):
             }
         )
 
-        class _Resp:
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *a):
-                return False
-
-            def read(self):
-                return _json.dumps({"choices": [{"message": {"content": "salam"}}]}).encode()
-
         calls = {"count": 0}
         sleeps: list[float] = []
 
-        def flaky_urlopen(request, timeout):
-            calls["count"] += 1
-            if calls["count"] == 1:
-                raise urllib.error.HTTPError(
-                    request.full_url, 429, "Too Many Requests", {}, io.BytesIO(b"rate limit")
+        class _FlakyConn:
+            def __init__(self, host, port=None, timeout=None):
+                pass
+
+            def request(self, method, target, body=None, headers=None):
+                calls["count"] += 1
+
+            def getresponse(self):
+                if calls["count"] == 1:
+                    return _FakeHTTPResponse(429, "rate limit")
+                if calls["count"] == 2:
+                    return _FakeHTTPResponse(503, "unavailable")
+                return _FakeHTTPResponse(
+                    200, _json.dumps({"choices": [{"message": {"content": "salam"}}]})
                 )
-            if calls["count"] == 2:
-                raise urllib.error.HTTPError(
-                    request.full_url, 503, "Service Unavailable", {}, io.BytesIO(b"unavailable")
-                )
-            return _Resp()
+
+            def close(self):
+                pass
 
         provider = OpenAICompatibleProvider(
             model="m", base_url="http://x/v1", max_retries=2, retry_backoff_seconds=0.5
         )
         with (
-            mock.patch("urllib.request.urlopen", flaky_urlopen),
+            mock.patch("atlantica_amb.providers.http.client.HTTPConnection", _FlakyConn),
+            mock.patch("atlantica_amb.providers.random.random", return_value=1.0),
             mock.patch("atlantica_amb.providers.time.sleep", sleeps.append),
         ):
             out = provider.complete(case)
@@ -472,19 +518,211 @@ class ReasoningAndExtraBodyTests(unittest.TestCase):
         # Non-retryable 400 fails immediately without retrying.
         bad_calls = {"count": 0}
 
-        def bad_request_urlopen(request, timeout):
-            bad_calls["count"] += 1
-            raise urllib.error.HTTPError(
-                request.full_url, 400, "Bad Request", {}, io.BytesIO(b"bad")
-            )
+        class _BadConn:
+            def __init__(self, host, port=None, timeout=None):
+                pass
 
+            def request(self, method, target, body=None, headers=None):
+                bad_calls["count"] += 1
+
+            def getresponse(self):
+                return _FakeHTTPResponse(400, "bad")
+
+            def close(self):
+                pass
+
+        provider.close()
         with (
-            mock.patch("urllib.request.urlopen", bad_request_urlopen),
+            mock.patch("atlantica_amb.providers.http.client.HTTPConnection", _BadConn),
             mock.patch("atlantica_amb.providers.time.sleep"),
         ):
             with self.assertRaises(ProviderError):
                 provider.complete(case)
         self.assertEqual(bad_calls["count"], 1)
+
+    def test_keep_alive_reuses_and_closes_connection(self) -> None:
+        from unittest import mock
+
+        from atlantica_amb.providers import OpenAICompatibleProvider
+        from atlantica_amb.schema import EvalCase
+
+        created = []
+
+        class _PoolConn:
+            def __init__(self, host, port=None, timeout=None):
+                self.requests = 0
+                self.closed = False
+                created.append(self)
+
+            def request(self, method, target, body=None, headers=None):
+                self.requests += 1
+
+            def getresponse(self):
+                return _FakeHTTPResponse(
+                    200, json.dumps({"choices": [{"message": {"content": "ok"}}]})
+                )
+
+            def close(self):
+                self.closed = True
+
+        case = EvalCase.from_dict(
+            {"id": "c1", "task": "translation", "language": "darija", "prompt": "p", "reference": "r"}
+        )
+        with mock.patch("atlantica_amb.providers.http.client.HTTPConnection", _PoolConn):
+            with OpenAICompatibleProvider(model="m", base_url="http://x/v1") as provider:
+                self.assertEqual(provider.complete(case), "ok")
+                self.assertEqual(provider.complete(case), "ok")
+                self.assertEqual(len(created), 1)
+                self.assertEqual(created[0].requests, 2)
+                self.assertFalse(created[0].closed)
+        self.assertTrue(created[0].closed)
+
+    def test_provider_error_redacts_urls(self) -> None:
+        from atlantica_amb.providers import ProviderError, redact_urls, sanitize_url
+
+        self.assertEqual(
+            sanitize_url("https://user:secret@api.example.com/v1/chat?api_key=abc#frag"),
+            "https://api.example.com/v1/chat",
+        )
+        self.assertEqual(sanitize_url("http://localhost:8000/v1"), "<redacted-internal-url>")
+        self.assertEqual(sanitize_url("http://127.0.0.1:8000/v1"), "<redacted-internal-url>")
+        self.assertEqual(sanitize_url("http://10.0.0.5:8000/v1"), "<redacted-internal-url>")
+        self.assertEqual(sanitize_url("http://vllm.internal/v1"), "<redacted-internal-url>")
+
+        err = ProviderError(
+            "HTTP 500 from https://tok:pw@api.example.com/v1?key=123 and http://127.0.0.1:8000/v1."
+        )
+        msg = str(err)
+        self.assertNotIn("tok", msg)
+        self.assertNotIn("pw", msg)
+        self.assertNotIn("key=123", msg)
+        self.assertNotIn("127.0.0.1", msg)
+        self.assertIn("https://api.example.com/v1", msg)
+        self.assertIn("<redacted-internal-url>.", msg)
+        self.assertEqual(redact_urls("plain message"), "plain message")
+
+
+class HybridAndRescoreTests(unittest.TestCase):
+    def test_hybrid_pass_rate_uses_auto_check_denominator(self) -> None:
+        cases = [
+            EvalCase.from_dict(
+                {
+                    "id": "h1",
+                    "task": "translation",
+                    "language": "tamazight",
+                    "prompt": "p1",
+                    "reference": "azul",
+                    "rubric": ["Natural Tamazight"],
+                    "checks": {"must_include": ["azul"]},
+                }
+            ),
+            EvalCase.from_dict(
+                {
+                    "id": "h2",
+                    "task": "translation",
+                    "language": "tamazight",
+                    "prompt": "p2",
+                    "reference": "aman",
+                    "rubric": ["Natural Tamazight"],
+                    "checks": {"must_include": ["aman"]},
+                }
+            ),
+            EvalCase.from_dict(
+                {
+                    "id": "h3",
+                    "task": "generation",
+                    "language": "tamazight",
+                    "prompt": "p3",
+                    "rubric": ["Open-ended rubric only"],
+                }
+            ),
+        ]
+        provider = FixedProvider({"h1": "azul", "h2": "wrong", "h3": "something"})
+        with tempfile.TemporaryDirectory() as tmp:
+            summary = run_cases(cases, provider, tmp)
+        # h1 passed auto-checks (but needs manual review), h2 failed auto-checks, h3 has no auto-checks.
+        self.assertEqual(summary["pass"], 0)
+        self.assertEqual(summary["fail"], 1)
+        self.assertEqual(summary["manual"], 2)
+        self.assertEqual(summary["auto_pass"], 1)
+        self.assertEqual(summary["auto_total"], 2)
+        self.assertEqual(summary["pass_rate"], 0.5)
+        self.assertEqual(summary["by_task"]["translation"]["auto_pass"], 1)
+        self.assertEqual(summary["by_task"]["translation"]["auto_total"], 2)
+        self.assertEqual(summary["by_task"]["generation"]["auto_total"], 0)
+
+    def test_filtered_resume_preserves_full_summary_and_manifest(self) -> None:
+        cases = make_cases()
+        ids = [c.id for c in cases]
+        with tempfile.TemporaryDirectory() as tmp:
+            first = run_cases(
+                cases,
+                FixedProvider({ids[0]: "salam", ids[1]: "nope"}),
+                tmp,
+            )
+            self.assertEqual(first["total"], len(cases))
+
+            # Resume with a filtered subset of only [cases[1]] (e.g. --task / --language / --limit)
+            resumed = run_cases(
+                [cases[1]],
+                FixedProvider({ids[1]: "salam"}),
+                tmp,
+                resume=True,
+            )
+            self.assertEqual(resumed["total"], len(cases))
+            manifest = json.loads((Path(tmp) / "manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["case_ids"], ids)
+            self.assertEqual(manifest["case_count"], len(cases))
+            saved_summary = json.loads((Path(tmp) / "summary.json").read_text(encoding="utf-8"))
+            self.assertEqual(saved_summary["total"], len(cases))
+
+    def test_rescore_run_and_cli(self) -> None:
+        from atlantica_amb.cli import main
+        from atlantica_amb.runner import rescore_run
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dataset = Path(tmp) / "cases.jsonl"
+            case_raw = {
+                "id": "c1",
+                "task": "translation",
+                "language": "darija",
+                "prompt": "p",
+                "reference": "salam",
+                "checks": {"must_include": ["salam"]},
+            }
+            dataset.write_text(json.dumps(case_raw) + "\n", encoding="utf-8")
+
+            run_dir = Path(tmp) / "run"
+            from atlantica_amb.dataset import load_cases
+
+            summary1 = run_cases(
+                load_cases(dataset),
+                FixedProvider({"c1": "marhaba"}),
+                run_dir,
+                dataset_path=dataset,
+            )
+            self.assertEqual(summary1["fail"], 1)
+            self.assertEqual(summary1["pass"], 0)
+
+            # Update dataset criteria so the saved raw output now passes on rescore.
+            case_raw["checks"] = {"must_include": ["marhaba"]}
+            dataset.write_text(json.dumps(case_raw) + "\n", encoding="utf-8")
+
+            out_dir = Path(tmp) / "rescored"
+            summary2 = rescore_run(run_dir, out_dir=out_dir)
+            self.assertEqual(summary2["pass"], 1)
+            self.assertEqual(summary2["fail"], 0)
+            self.assertEqual(summary2["rescored_cases"], 1)
+            # Original run directory untouched when --out is given.
+            orig_summary = json.loads((run_dir / "summary.json").read_text(encoding="utf-8"))
+            self.assertEqual(orig_summary["fail"], 1)
+
+            # In-place rescore via CLI.
+            rc = main(["rescore", str(run_dir)])
+            self.assertEqual(rc, 0)
+            updated_summary = json.loads((run_dir / "summary.json").read_text(encoding="utf-8"))
+            self.assertEqual(updated_summary["pass"], 1)
+            self.assertEqual(updated_summary["fail"], 0)
 
 
 class ConcurrencyTests(unittest.TestCase):

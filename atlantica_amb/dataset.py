@@ -55,23 +55,32 @@ def load_cases(path: str | Path) -> list[EvalCase]:
 
 
 def check_manifest(path: str | Path) -> str | None:
-    """Compare a dataset with the ``MANIFEST.json`` next to it.
+    """Compare a dataset with a matching ``*MANIFEST.json`` next to it.
 
-    Returns the manifest version, or None when no manifest describes this file.
+    Checks ``MANIFEST.json`` first, then any sibling ``*MANIFEST.json`` file
+    whose ``cases_file`` matches ``path.name``. Returns the manifest version,
+    or None when no manifest describes this file.
     """
     path = Path(path)
-    manifest_path = path.parent / "MANIFEST.json"
-    if not manifest_path.exists():
-        return None
-    try:
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as exc:
-        raise DatasetError(f"{manifest_path}: invalid JSON: {exc}") from exc
-    if not isinstance(manifest, dict) or manifest.get("cases_file") != path.name:
-        return None
-    if manifest.get("sha256") != dataset_sha256(path):
-        raise DatasetError(f"{path}: sha256 does not match {manifest_path}")
-    return str(manifest.get("version", "unknown"))
+    candidates: list[Path] = []
+    default_manifest = path.parent / "MANIFEST.json"
+    if default_manifest.exists():
+        candidates.append(default_manifest)
+    for candidate in sorted(path.parent.glob("*MANIFEST.json")):
+        if candidate != default_manifest:
+            candidates.append(candidate)
+
+    for manifest_path in candidates:
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+            raise DatasetError(f"{manifest_path}: invalid JSON: {exc}") from exc
+        if not isinstance(manifest, dict) or manifest.get("cases_file") != path.name:
+            continue
+        if manifest.get("sha256") != dataset_sha256(path):
+            raise DatasetError(f"{path}: sha256 does not match {manifest_path}")
+        return str(manifest.get("version", "unknown"))
+    return None
 
 
 def filter_cases(

@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import date
 from enum import Enum
+import re
 from typing import Any
 
 
@@ -366,6 +367,13 @@ class EvalCase:
             raise ValidationError(
                 f"case {self.id!r}: add a reference, a rubric, or at least one check"
             )
+        for pattern in self.checks.regex:
+            try:
+                re.compile(pattern, flags=re.IGNORECASE | re.UNICODE)
+            except re.error as exc:
+                raise ValidationError(
+                    f"case {self.id!r}: invalid regex {pattern!r}: {exc}"
+                ) from exc
         for criterion in self.rubric:
             if not criterion.strip():
                 raise ValidationError(

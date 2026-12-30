@@ -123,10 +123,17 @@ def compare_markdown(
                 if not counts:
                     row.append("n/a")
                     continue
-                scored = int(counts.get("pass", 0)) + int(counts.get("fail", 0))
-                row.append(
-                    f"{counts.get('pass', 0)}/{scored}" if scored else "n/a"
-                )
+                if "auto_total" in counts and "auto_pass" in counts:
+                    auto_passed = int(counts.get("auto_pass", 0))
+                    auto_scored = int(counts.get("auto_total", 0))
+                    row.append(
+                        f"{auto_passed}/{auto_scored}" if auto_scored else "n/a"
+                    )
+                else:
+                    scored = int(counts.get("pass", 0)) + int(counts.get("fail", 0))
+                    row.append(
+                        f"{counts.get('pass', 0)}/{scored}" if scored else "n/a"
+                    )
             rows.append(row)
         lines.append(markdown_table(headers, rows))
         lines.append("")
@@ -182,6 +189,16 @@ def _manifest_dataset(run_dir: Path) -> Path | None:
         return None
     dataset = manifest.get("dataset")
     return Path(dataset) if isinstance(dataset, str) and dataset else None
+
+
+_CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _neutralize_csv_cell(value: Any) -> Any:
+    """Prefix spreadsheet formula triggers so Excel/Sheets won't execute them."""
+    if isinstance(value, str) and value.startswith(_CSV_FORMULA_PREFIXES):
+        return "'" + value
+    return value
 
 
 def export_review(
@@ -266,7 +283,8 @@ def export_review(
         with out_path.open("w", encoding="utf-8-sig", newline="") as handle:
             writer = csv.DictWriter(handle, fieldnames=REVIEW_FIELDS)
             writer.writeheader()
-            writer.writerows(rows)
+            for row in rows:
+                writer.writerow({k: _neutralize_csv_cell(v) for k, v in row.items()})
     else:
         raise ValueError(f"unsupported review format: {fmt!r}")
     return len(rows)

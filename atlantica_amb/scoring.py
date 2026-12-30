@@ -16,23 +16,24 @@ from typing import Any
 
 from .schema import EvalCase
 
-# ASCII punctuation plus common Arabic punctuation and the tatweel character.
-_PUNCTUATION = set(string.punctuation) | set("؟،؛«»…ـ")
+# ASCII punctuation plus common Arabic punctuation (tatweel is stripped separately so it never splits words).
+_PUNCTUATION = set(string.punctuation) | set("؟،؛«»…")
 
-# Optional Arabic diacritics: harakat, tanwin, shadda, sukun, and Quranic marks.
-_ARABIC_DIACRITICS = re.compile(r"[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED]")
+# Optional Arabic diacritics (harakat, tanwin, shadda, sukun, Quranic marks) and tatweel (U+0640).
+_ARABIC_DIACRITICS = re.compile(r"[\u0610-\u061A\u0640\u064B-\u065F\u0670\u06D6-\u06ED]")
 
 
 _TIFINAGH_RE = re.compile(r"[\u2D30-\u2D7F]")
-_ARABIC_LETTER_RE = re.compile(r"[\u0621-\u064A\u0671-\u06D3]")
-_LATIN_LETTER_RE = re.compile(r"[A-Za-z\u00C0-\u024F\u1E00-\u1EFF]")
+_ARABIC_LETTER_RE = re.compile(r"[\u0621-\u064A\u0671-\u06D3\u0750-\u077F]")
+_LATIN_LETTER_RE = re.compile(r"[A-Za-z\u00C0-\u02AF\u1E00-\u1EFF]")
+
+_ARABIZI_DIGIT_MAP = {"7": "h", "9": "q", "5": "x"}
+_ARABIZI_DIGIT_RE = re.compile(r"(?<!\d)[579](?!\d)")
 
 _TAMAZIGHT_CHAR_FOLD = str.maketrans({
-    "ɣ": "g",  # handled after digraphs, but safe fallback
     "ɛ": "3",
     "ʕ": "3",
     "ḥ": "h",
-    "7": "h",
     "š": "c",
     "č": "c",
     "ž": "j",
@@ -47,8 +48,6 @@ _TAMAZIGHT_CHAR_FOLD = str.maketrans({
     "ṛ": "r",
     "ʷ": "w",
     "o": "u",
-    "9": "q",
-    "5": "x",
     # Moroccan Arabic-script Tamazight spelling variants
     "گ": "ك",
     "ڭ": "ك",
@@ -74,19 +73,29 @@ def has_script(text: str, script: str) -> bool:
     raise ValueError(f"unsupported script: {script!r}")
 
 
+def _fold_arabizi_token(token: str) -> str:
+    """Convert Arabizi digits (5/7/9) only inside word tokens, never in pure numbers/years."""
+    if not any(ch.isalpha() for ch in token):
+        return token
+    return _ARABIZI_DIGIT_RE.sub(lambda m: _ARABIZI_DIGIT_MAP[m.group(0)], token)
+
+
 def normalize_tamazight(text: str) -> str:
     """Orthography-tolerant normalization for Moroccan Tamazight (Latin, Arabic, Tifinagh).
 
-    Folds everyday Moroccan chat / academic spelling differences (e.g. ``ɣ``/``gh``,
-    ``š``/``sh``/``ch``/``c``, ``kh``/``x``, ``ḥ``/``7``/``h``, ``ɛ``/``3``, emphatic dots,
-    ``گ``/``ڭ``/``ك``, and doubled consonants) so authentic spelling variants match
-    deterministically without false negatives.
+    Folds everyday Moroccan chat / academic spelling differences (e.g. ``ɣ``/``gh``
+    distinct from ``g``, ``š``/``sh``/``ch``/``c``, ``kh``/``x``, ``ḥ``/``7``/``h``,
+    ``ɛ``/``3``, emphatic dots, ``گ``/``ڭ``/``ك``, and doubled consonants) so authentic
+    spelling variants match deterministically without false negatives or mangling
+    standalone numbers/years.
     """
     base = normalize(text)
     base = base.replace("gh", "ɣ").replace("kh", "x").replace("sh", "c").replace("ch", "c")
     base = base.translate(_TAMAZIGHT_CHAR_FOLD)
-    # Collapse doubled non-space characters (gemination variants such as taddart / tadart)
-    base = re.sub(r"([^\s])\1+", r"\1", base)
+    if base:
+        base = " ".join(_fold_arabizi_token(tok) for tok in base.split(" "))
+    # Collapse doubled letters (gemination variants such as taddart / tadart) without mangling digits
+    base = re.sub(r"([^\W\d_])\1+", r"\1", base)
     return base
 
 
@@ -94,8 +103,8 @@ def normalize(text: str) -> str:
     """Normalize text for simple comparisons.
 
     This is deliberately conservative: it lowercases, normalizes Unicode,
-    removes optional Arabic diacritics, replaces punctuation with spaces, and
-    collapses whitespace. It does not transliterate anything.
+    removes optional Arabic diacritics and tatweel, replaces punctuation with
+    spaces, and collapses whitespace. It does not transliterate anything.
     """
     text = unicodedata.normalize("NFKC", text).casefold()
     text = _ARABIC_DIACRITICS.sub("", text)
@@ -106,6 +115,39 @@ def normalize(text: str) -> str:
         else:
             characters.append(character)
     return re.sub(r"\s+", " ", "".join(characters)).strip()
+
+
+def _contains_term(
+    haystack: str,
+    needle: str,
+    *,
+    tolerant: bool = False,
+    allow_morphology: bool = False,
+) -> bool:
+    """Word-boundary match on normalized (space-separated) text.
+
+    Avoids unanchored substring false positives (e.g. ``no`` matching ``know``
+    or ``war`` matching ``award``). When ``allow_morphology`` is True (used for
+    ``must_include``), also accepts common Arabic proclitics, English inflections,
+    and Tamazight construct-state vowel prefixes while staying word-anchored.
+    """
+    if not needle or not haystack:
+        return False
+    if f" {needle} " in f" {haystack} ":
+        return True
+    if not allow_morphology:
+        return False
+    escaped = re.escape(needle)
+    if _ARABIC_LETTER_RE.match(needle):
+        if re.search(rf"(?<!\S)(?:[وفبكل]|ال|وال|فال|بال|كال|لل){escaped}(?!\S)", haystack):
+            return True
+    if len(needle) >= 4 and needle.isascii() and needle.isalpha():
+        if re.search(rf"(?<!\S){escaped}(?:s|es|ed|ing|ly|er|est)(?!\S)", haystack):
+            return True
+    if tolerant and len(needle) >= 4:
+        if re.search(rf"(?<!\S)[aui]{escaped}(?!\S)", haystack):
+            return True
+    return False
 
 
 @dataclass
@@ -167,8 +209,14 @@ def score_case(case: EvalCase, output: str) -> Score:
 
     for term in case.checks.must_include:
         key = f"must_include:{term}"
-        ok = normalize(term) in normalized_output or (
-            tolerant and normalize_tamazight(term) in tolerant_output
+        ok = _contains_term(normalized_output, normalize(term), allow_morphology=True) or (
+            tolerant
+            and _contains_term(
+                tolerant_output,
+                normalize_tamazight(term),
+                tolerant=True,
+                allow_morphology=True,
+            )
         )
         checks[key] = ok
         if not ok:
@@ -176,8 +224,8 @@ def score_case(case: EvalCase, output: str) -> Score:
 
     for term in case.checks.must_not_include:
         key = f"must_not_include:{term}"
-        ok = normalize(term) not in normalized_output and not (
-            tolerant and normalize_tamazight(term) in tolerant_output
+        ok = not _contains_term(normalized_output, normalize(term)) and not (
+            tolerant and _contains_term(tolerant_output, normalize_tamazight(term), tolerant=True)
         )
         checks[key] = ok
         if not ok:
@@ -202,8 +250,11 @@ def score_case(case: EvalCase, output: str) -> Score:
     if case.checks.reference_contains:
         key = "reference_contains"
         ok = bool(case.reference) and (
-            normalize(case.reference) in normalized_output
-            or (tolerant and normalize_tamazight(case.reference) in tolerant_output)
+            _contains_term(normalized_output, normalize(case.reference))
+            or (
+                tolerant
+                and _contains_term(tolerant_output, normalize_tamazight(case.reference), tolerant=True)
+            )
         )
         checks[key] = ok
         if not ok:

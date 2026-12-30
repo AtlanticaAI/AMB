@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-from .dataset import dataset_sha256
+from .dataset import dataset_sha256, load_cases
 from .providers import Provider
 from .schema import EvalCase
 from .scoring import score_case
@@ -111,13 +111,42 @@ def _status(row: dict[str, Any]) -> str:
     return "manual"
 
 
+def _auto_check_outcome(row: dict[str, Any]) -> bool | None:
+    """Return True if automatic checks passed, False if failed, None if not auto-checked."""
+    if row.get("error"):
+        return None
+    score = row.get("score") or {}
+    checks = score.get("checks")
+    if isinstance(checks, dict) and checks:
+        return all(checks.values())
+    if score.get("passed") is True:
+        return True
+    if score.get("passed") is False:
+        return False
+    return None
+
+
 def _empty_bucket() -> dict[str, int]:
-    return {"total": 0, "pass": 0, "fail": 0, "manual": 0, "error": 0}
+    return {
+        "total": 0,
+        "pass": 0,
+        "fail": 0,
+        "manual": 0,
+        "error": 0,
+        "auto_pass": 0,
+        "auto_total": 0,
+    }
 
 
-def _add_to_bucket(bucket: dict[str, int], status: str) -> None:
+def _add_to_bucket(
+    bucket: dict[str, int], status: str, auto_outcome: bool | None = None
+) -> None:
     bucket["total"] += 1
     bucket[status] += 1
+    if auto_outcome is not None:
+        bucket["auto_total"] += 1
+        if auto_outcome:
+            bucket["auto_pass"] += 1
 
 
 def _as_int(value: Any) -> int:
@@ -153,7 +182,8 @@ def summarize(results: list[dict[str, Any]]) -> dict[str, Any]:
 
     for row in results:
         status = _status(row)
-        _add_to_bucket(counts, status)
+        auto_outcome = _auto_check_outcome(row)
+        _add_to_bucket(counts, status, auto_outcome)
         for group, key in (
             (by_task, str(row.get("task", "unknown"))),
             (by_language, str(row.get("language", "unknown"))),
@@ -165,7 +195,7 @@ def summarize(results: list[dict[str, Any]]) -> dict[str, Any]:
             (by_split, str(row.get("split", "unknown"))),
         ):
             group.setdefault(key, _empty_bucket())
-            _add_to_bucket(group[key], status)
+            _add_to_bucket(group[key], status, auto_outcome)
 
         case_id = str(row.get("case_id", "<unknown>"))
         if status == "pass":
@@ -196,12 +226,12 @@ def summarize(results: list[dict[str, Any]]) -> dict[str, Any]:
             cost_cases += 1
             costs.append(float(cost))
 
-    scored = counts["pass"] + counts["fail"]
+    auto_total = counts["auto_total"]
     return {
         "generated_at": _utc_now(),
         "total": total,
         **counts,
-        "pass_rate": round(counts["pass"] / scored, 4) if scored else None,
+        "pass_rate": round(counts["auto_pass"] / auto_total, 4) if auto_total else None,
         "average_latency_ms": round(sum(latencies) / len(latencies), 1)
         if latencies
         else None,
@@ -407,38 +437,158 @@ def run_cases(
 
             local = threading.local()
             lock = threading.Lock()
+            worker_providers: list[Any] = []
 
             def worker(case: EvalCase) -> dict[str, Any]:
                 if not hasattr(local, "provider"):
                     local.provider = provider_factory()
+                    with lock:
+                        worker_providers.append(local.provider)
                 return run_one(case, local.provider)
 
-            with ThreadPoolExecutor(max_workers=concurrency) as pool:
-                futures = {pool.submit(worker, case): case for case in todo}
-                for future in as_completed(futures):
-                    row = future.result()
-                    with lock:
-                        handle.write(json.dumps(row, ensure_ascii=False) + "\n")
-                        handle.flush()
-                        by_id[futures[future].id] = row
-                        done += 1
-                        if progress is not None:
-                            progress(done, len(cases), row)
-    results: list[dict[str, Any]] = [by_id[case.id] for case in cases if case.id in by_id]
+            try:
+                with ThreadPoolExecutor(max_workers=concurrency) as pool:
+                    futures = {pool.submit(worker, case): case for case in todo}
+                    for future in as_completed(futures):
+                        row = future.result()
+                        with lock:
+                            handle.write(json.dumps(row, ensure_ascii=False) + "\n")
+                            handle.flush()
+                            by_id[futures[future].id] = row
+                            done += 1
+                            if progress is not None:
+                                progress(done, len(cases), row)
+            finally:
+                for wp in worker_providers:
+                    close_fn = getattr(wp, "close", None)
+                    if callable(close_fn):
+                        close_fn()
+
+    if resume:
+        ordered_ids: list[str] = []
+        seen_ids: set[str] = set()
+        for cid in manifest.get("case_ids", []):
+            if cid in by_id and cid not in seen_ids:
+                ordered_ids.append(cid)
+                seen_ids.add(cid)
+        for cid in by_id:
+            if cid not in seen_ids:
+                ordered_ids.append(cid)
+                seen_ids.add(cid)
+        results: list[dict[str, Any]] = [by_id[cid] for cid in ordered_ids]
+    else:
+        results = [by_id[case.id] for case in cases if case.id in by_id]
 
     summary = summarize(results)
     summary.update(
         {
             "provider": provider.name,
             "model": provider.model,
-            "dataset": str(dataset_path) if dataset_path else None,
-            "dataset_sha256": dataset_hash,
+            "dataset": manifest.get("dataset"),
+            "dataset_sha256": manifest.get("dataset_sha256"),
             "created_at": manifest["created_at"],
             "finished_at": _utc_now(),
             "results_path": str(results_path),
         }
     )
     (out_dir / "summary.json").write_text(
+        json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    return summary
+
+
+def rescore_run(
+    run_dir: str | Path,
+    *,
+    dataset_path: str | Path | None = None,
+    out_dir: str | Path | None = None,
+) -> dict[str, Any]:
+    """Re-score persisted raw model outputs without re-querying any provider.
+
+    Reads ``results.jsonl`` from ``run_dir``, applies current ``score_case``
+    scoring against ``dataset_path`` (defaulting to the path recorded in
+    ``manifest.json``), and writes updated ``results.jsonl``, ``summary.json``,
+    and ``manifest.json`` either in-place or into ``out_dir``.
+    """
+    src_dir = Path(run_dir)
+    src_results_path = src_dir / "results.jsonl"
+    if not src_results_path.exists():
+        raise ValueError(f"results not found: {src_results_path}")
+
+    manifest: dict[str, Any] = {}
+    src_manifest_path = src_dir / "manifest.json"
+    if src_manifest_path.exists():
+        try:
+            loaded_manifest = json.loads(src_manifest_path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"{src_manifest_path}: invalid JSON: {exc}") from exc
+        if isinstance(loaded_manifest, dict):
+            manifest = dict(loaded_manifest)
+
+    resolved_dataset: str | Path | None = dataset_path or manifest.get("dataset")
+    if not resolved_dataset:
+        raise ValueError(
+            "dataset path not found in manifest; pass --dataset explicitly"
+        )
+
+    cases = {case.id: case for case in load_cases(resolved_dataset)}
+    dataset_hash = dataset_sha256(resolved_dataset)
+    rows = _load_rows(src_results_path)
+
+    updated_rows: dict[str, dict[str, Any]] = {}
+    rescored_count = 0
+    for case_id, row in rows.items():
+        new_row = dict(row)
+        case = cases.get(case_id)
+        if case is not None:
+            new_row["task"] = case.task.value
+            new_row["language"] = case.language.value
+            new_row["variety"] = case.variety.value
+            new_row["script"] = case.script.value
+            new_row["region"] = case.region
+            new_row["tags"] = list(case.tags)
+            new_row["difficulty"] = case.difficulty.value
+            new_row["source_type"] = case.source_type.value
+            new_row["review_status"] = case.review_status.value
+            new_row["split"] = case.split.value
+            if not new_row.get("error"):
+                new_row["score"] = score_case(case, new_row.get("output") or "").to_dict()
+                rescored_count += 1
+        updated_rows[case_id] = new_row
+
+    dst_dir = Path(out_dir) if out_dir is not None else src_dir
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    dst_results_path = dst_dir / "results.jsonl"
+    _write_rows(dst_results_path, updated_rows)
+
+    now = _utc_now()
+    if manifest:
+        manifest["dataset"] = str(resolved_dataset)
+        manifest["dataset_sha256"] = dataset_hash
+        manifest["rescored_at"] = now
+        (dst_dir / "manifest.json").write_text(
+            json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+
+    first_row = next(iter(updated_rows.values()), {})
+    provider_name = manifest.get("provider") or first_row.get("provider")
+    model_name = manifest.get("model") or first_row.get("model")
+
+    summary = summarize(list(updated_rows.values()))
+    summary.update(
+        {
+            "provider": provider_name,
+            "model": model_name,
+            "dataset": str(resolved_dataset),
+            "dataset_sha256": dataset_hash,
+            "created_at": manifest.get("created_at"),
+            "rescored_at": now,
+            "rescored_cases": rescored_count,
+            "finished_at": now,
+            "results_path": str(dst_results_path),
+        }
+    )
+    (dst_dir / "summary.json").write_text(
         json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
     return summary

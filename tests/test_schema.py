@@ -135,6 +135,13 @@ class SchemaTests(unittest.TestCase):
         case = EvalCase.from_dict(base_case(metadata={"review_status": "draft"}))
         self.assertEqual(case.review_status.value, "draft")
 
+    def test_invalid_regex_rejected_at_validate(self):
+        valid = EvalCase.from_dict(base_case(checks={"regex": [r"\bsalam\b"]}))
+        valid.validate()
+        invalid = EvalCase.from_dict(base_case(checks={"regex": ["[unclosed"]}))
+        with self.assertRaisesRegex(ValidationError, "invalid regex"):
+            invalid.validate()
+
 
 if __name__ == "__main__":
     unittest.main()

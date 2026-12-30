@@ -214,6 +214,74 @@ class ReportingTests(unittest.TestCase):
             self.assertIn("HTTP 503", rows[0]["automatic_reasons"])
             self.assertEqual(rows[0]["manual_review_required"], "False")
 
+    def test_compare_markdown_prefers_auto_pass_over_pass_fail(self):
+        summaries = [
+            {
+                "provider": "mock",
+                "model": "hybrid",
+                "total": 36,
+                "pass": 0,
+                "fail": 4,
+                "manual": 32,
+                "error": 0,
+                "auto_pass": 32,
+                "auto_total": 36,
+                "pass_rate": 0.8889,
+                "by_task": {
+                    "understanding": {
+                        "total": 15,
+                        "pass": 0,
+                        "fail": 2,
+                        "manual": 13,
+                        "error": 0,
+                        "auto_pass": 13,
+                        "auto_total": 15,
+                    }
+                },
+            }
+        ]
+        text = compare_markdown(summaries, by="task")
+        self.assertIn("88.9%", text)
+        self.assertIn("13/15", text)
+
+    def test_export_review_csv_neutralizes_formulas(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dataset = Path(tmp) / "cases.jsonl"
+            dataset.write_text(
+                json.dumps(case_row("case-1", reference="=SUM(A1:A2)"), ensure_ascii=False) + "\n",
+                encoding="utf-8",
+            )
+            run_dir = self._write_run(
+                tmp,
+                [
+                    {
+                        "case_id": "case-1",
+                        "model": "mock-v1",
+                        "provider": "mock",
+                        "output": "=CMD|' /C calc'!A0",
+                        "score": {
+                            "passed": False,
+                            "manual_review_required": False,
+                            "reasons": ["+bad", "-minus", "@at"],
+                        },
+                    }
+                ],
+                {"provider": "mock", "model": "mock-v1", "total": 1},
+            )
+            out_csv = Path(tmp) / "review.csv"
+            export_review(run_dir, out_csv, dataset_path=dataset, fmt="csv")
+            with out_csv.open(encoding="utf-8-sig", newline="") as handle:
+                row = next(csv.DictReader(handle))
+            self.assertEqual(row["reference"], "'=SUM(A1:A2)")
+            self.assertEqual(row["model_output"], "'=CMD|' /C calc'!A0")
+            self.assertTrue(row["automatic_reasons"].startswith("'+bad"))
+
+            # JSONL export is not mutated with leading apostrophes.
+            out_jsonl = Path(tmp) / "review.jsonl"
+            export_review(run_dir, out_jsonl, dataset_path=dataset, fmt="jsonl")
+            jrow = json.loads(out_jsonl.read_text(encoding="utf-8").strip())
+            self.assertEqual(jrow["model_output"], "=CMD|' /C calc'!A0")
+
 
 if __name__ == "__main__":
     unittest.main()
