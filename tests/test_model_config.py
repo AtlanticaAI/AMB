@@ -59,6 +59,8 @@ class ModelConfigTests(unittest.TestCase):
         path = Path(__file__).resolve().parents[1] / "configs" / "models.json"
         configs = load_model_configs(path)
         self.assertIn("atlantica-1.0", configs)
+        self.assertIn("atlantica-flash-1.0", configs)
+        self.assertEqual(configs["atlantica-flash-1.0"].model, "atlantica-flash-1.0")
         self.assertIn("local-vllm", configs)
         self.assertIn("jais-3-mova", configs)
         self.assertIn("atlas-chat-9b", configs)
