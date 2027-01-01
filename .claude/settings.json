@@ -5,9 +5,16 @@
         "source": "github",
         "repo": "mattpocock/skills"
       }
+    },
+    "moroccanz": {
+      "source": {
+        "source": "github",
+        "repo": "moroccanz/moroccanz-workspace"
+      }
     }
   },
   "enabledPlugins": {
-    "mattpocock-skills@mattpocock": true
+    "mattpocock-skills@mattpocock": true,
+    "design-stack@moroccanz": true
   }
 }
