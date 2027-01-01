@@ -169,4 +169,4 @@ Automatic checks (`must_include`, `must_not_include`, `regex`, `min_similarity`,
 
 ## License
 
-Apache License 2.0. Copyright 2026 Atlantica. The license covers both the code and the public dataset. As its section 6 says, it does not grant rights to the Atlantica name or logo.
+Apache License 2.0. Copyright 2027 Atlantica. The license covers both the code and the public dataset. As its section 6 says, it does not grant rights to the Atlantica name or logo.
